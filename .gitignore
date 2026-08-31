@@ -1,0 +1,8 @@
+.claude
+.DS_Store
+background-research/
+# The Agent Memory Benchmark is checked out here, not vendored.
+/benchmark/
+
+# amb is built here.
+/bin/

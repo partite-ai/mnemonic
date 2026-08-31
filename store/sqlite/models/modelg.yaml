@@ -1,0 +1,28 @@
+models:
+  - name: Document
+  - name: Chunk
+  - name: Job
+  - name: Scope
+  - name: Partition
+  - name: Claimant
+  - name: FailedJob
+  - name: Embedding
+  - name: SourceChunk
+  - name: Fact
+  - name: Observation
+  - name: MemorySearch
+  - name: Entity
+  - name: Extraction
+  - name: Schedule
+  - name: ConsolidationRun
+  - name: ExtractionRun
+
+converters:
+  - scanner: github.com/partite-ai/mnemonic/store/sqlite/converters.Scanner
+    valuer: github.com/partite-ai/mnemonic/store/sqlite/converters.Valuer
+    texter: github.com/partite-ai/mnemonic/store/sqlite/converters.Texter
+
+  # A column of JSON, which a field names with `modelg:"converter:json"`.
+  - name: json
+    scanner: github.com/partite-ai/mnemonic/store/sqlite/converters.JSONScanner
+    valuer: github.com/partite-ai/mnemonic/store/sqlite/converters.JSONValuer

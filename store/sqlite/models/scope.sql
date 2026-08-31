@@ -1,0 +1,130 @@
+-- name: SelectScopes
+SELECT * FROM scopes WHERE partition_id = :partition_id ORDER BY id;
+
+-- name: SelectScope
+SELECT * FROM scopes WHERE id = :scope_id AND partition_id = :partition_id;
+
+-- name: EnsureScope
+-- The global scope that every partition holds. It takes the name it is known
+-- by, because a list of scopes shows it beside the ones an application wrote.
+INSERT INTO scopes (partition_id, key, name, created_at, updated_at)
+VALUES (:partition_id, :key, 'Global', :now, :now)
+ON CONFLICT (partition_id, key) DO NOTHING;
+
+-- name: InsertScope
+INSERT INTO scopes (partition_id, key, name, description,
+                    extraction_instructions, consolidation_instructions, labels,
+                    enabled, ingest_watermark, created_at, updated_at)
+VALUES (:partition_id, :key, :name, :description,
+        :extraction_instructions, :consolidation_instructions, :labels,
+        :enabled, :ingest_watermark, :created_at, :updated_at)
+RETURNING *;
+
+-- name: UpdateScope
+-- What an application writes on a scope. The fields it leaves out stay as they
+-- are, and the key, the backfill and the time it was created are not here to
+-- write: the model holds them immutable, so they are absent from the parameters
+-- this takes.
+UPDATE scopes SET updated_at = :updated_at
+--when :name.IsSet
+    , name = :name
+--endwhen
+--when :description.IsSet
+    , description = :description
+--endwhen
+--when :extraction_instructions.IsSet
+    , extraction_instructions = :extraction_instructions
+--endwhen
+--when :consolidation_instructions.IsSet
+    , consolidation_instructions = :consolidation_instructions
+--endwhen
+--when :labels.IsSet
+    , labels = :labels
+--endwhen
+--when :enabled.IsSet
+    , enabled = :enabled
+--endwhen
+WHERE id = :scope_id AND partition_id = :partition_id
+RETURNING *;
+
+-- name: ListScopes
+-- One page of the scopes of a partition. The cursor of a row is the value the
+-- list is ordered by, and the flag on the last row of the page says whether the
+-- query held any more: the window runs over the rows the filter allows, which
+-- the database reads before it takes the page.
+SELECT
+    s.*,
+    :sort! AS __cursor,
+    lead(s.id) OVER (ORDER BY :sort! :order!) IS NULL AS __last
+FROM scopes s
+WHERE s.partition_id = :partition_id
+--when :cursor.HasValue
+  AND :sort! :order!compare :cursor
+--endwhen
+--when :search.HasValue
+  AND s.id IN (SELECT rowid FROM scopes_fts WHERE scopes_fts MATCH :search)
+--endwhen
+ORDER BY :sort! :order!
+--when :limit.HasValue
+LIMIT :limit
+--endwhen
+;
+
+-- name: CountScopes
+-- How many scopes the search matches, over every page.
+SELECT count(*) FROM scopes s
+WHERE s.partition_id = :partition_id
+--when :search.HasValue
+  AND s.id IN (SELECT rowid FROM scopes_fts WHERE scopes_fts MATCH :search)
+--endwhen
+;
+
+-- name: DeleteScope
+DELETE FROM scopes WHERE id = :scope_id AND partition_id = :partition_id;
+
+-- name: DeleteScopeObservations
+-- The observations of one scope. Their facts go with them through the rows
+-- that hold an observation to its facts.
+DELETE FROM observations WHERE scope_id = :scope_id;
+
+-- name: DeleteScopeMergeJobs
+-- The merge jobs that hold a conflict of a fact of one scope. A merge job reads
+-- the facts of one scope, so each of these reads only facts the clear removes.
+-- It runs before the facts go, because the conflicts go with them.
+DELETE FROM jobs
+WHERE id IN (
+    SELECT xc.job_id FROM extraction_conflict xc
+    JOIN facts f ON f.id = xc.fact_id
+    WHERE f.scope_id = :scope_id AND xc.job_id IS NOT NULL
+);
+
+-- name: DeleteScopeExtractionJobs
+-- The extraction jobs that hold a chunk that waits for one scope. A job that
+-- also holds the chunks of another scope goes as well, and the rows of that
+-- scope return to the pending set, so a planner writes their work again.
+DELETE FROM jobs
+WHERE id IN (
+    SELECT job_id FROM pending_extraction
+    WHERE scope_id = :scope_id AND job_id IS NOT NULL
+);
+
+-- name: DeleteScopePendingExtraction
+DELETE FROM pending_extraction WHERE scope_id = :scope_id;
+
+-- name: DeleteScopeFacts
+-- The facts that extraction took from chunks. A fact an application wrote has
+-- no chunk and stays: clearing a scope is what a backfill undoes, and a
+-- backfill reads documents, so it could never write that fact again.
+DELETE FROM facts WHERE scope_id = :scope_id AND chunk_id IS NOT NULL;
+
+-- name: ResetBackfill
+-- A clear returns the backfill to its start and stamps the content the
+-- partition holds at the clear, so the backfill that follows reads what came
+-- before it and ingest covers what comes after.
+UPDATE scopes SET ingest_watermark = :watermark, backfill_position = 0
+WHERE id = :scope_id AND partition_id = :partition_id;
+
+-- name: CompleteBackfill
+-- The backfill of an enabled scope has queued everything up to its watermark.
+UPDATE scopes SET backfill_position = ingest_watermark
+WHERE id = :scope_id AND partition_id = :partition_id AND enabled;
