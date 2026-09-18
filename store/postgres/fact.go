@@ -97,18 +97,24 @@ func (c *conn) entitiesOfPartition(ctx context.Context, pid int64, facts []store
 	return nil
 }
 
-// scopeValue returns the value of the tag of a scope key among the tags of a
-// fact, and nothing for a fact of no scope.
-func scopeValue(tags []store.Tag, key string) string {
-	if key == "" {
-		return ""
+// scopeTag returns the tag that the facts of a scope carry as their own.
+//
+// An unsliced scope applies one fixed tag, and it holds both halves. A sliced
+// scope takes the value from the fact, whose tags hold the key of its scope
+// one time. A fact of no scope carries no scope tag.
+func scopeTag(sc store.Scope, tags []store.Tag) store.Tag {
+	if sc.Key == "" {
+		return store.Tag{}
+	}
+	if sc.Kind == store.ScopeUnsliced {
+		return store.Tag{Key: sc.Key, Value: sc.Value}
 	}
 	for _, t := range tags {
-		if t.Key == key {
-			return t.Value
+		if t.Key == sc.Key {
+			return store.Tag{Key: sc.Key, Value: t.Value}
 		}
 	}
-	return ""
+	return store.Tag{Key: sc.Key}
 }
 
 // putFacts writes the facts of one extraction pass and returns their
@@ -117,16 +123,16 @@ func (c *conn) putFacts(ctx context.Context, scope store.ScopeID, facts []store.
 	if len(facts) == 0 {
 		return nil, nil
 	}
-	pid, err := c.ensurePartition(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := c.entitiesOfPartition(ctx, pid, facts); err != nil {
 		return nil, err
 	}
-	// The scope tag of each fact is its tag whose key is the key of its scope,
-	// and the fact keeps it after the scope is removed.
-	scopeKey := ""
+	// The scope tag of each fact is the tag that its scope applies, and the
+	// fact keeps it after the scope is removed.
+	var sc store.Scope
 	if scope != 0 {
 		held, err := c.q.scope.SelectScope(ctx, int64(scope), pid)
 		if err != nil {
@@ -135,7 +141,9 @@ func (c *conn) putFacts(ctx context.Context, scope store.ScopeID, facts []store.
 			}
 			return nil, fmt.Errorf("read the scope of the facts: %w", err)
 		}
-		scopeKey = held.Key
+		if sc, err = scopeFrom(held); err != nil {
+			return nil, err
+		}
 	}
 
 	// The facts go in one statement, which returns their identities in the
@@ -153,11 +161,11 @@ func (c *conn) putFacts(ctx context.Context, scope store.ScopeID, facts []store.
 		starts = append(starts, f.Period.Start)
 		ends = append(ends, f.Period.End)
 		tokens = append(tokens, int64(f.Tokens))
-		tagsOfScope = append(tagsOfScope, scopeValue(f.Tags, scopeKey))
+		tagsOfScope = append(tagsOfScope, scopeTag(sc, f.Tags).Value)
 	}
 	written, err := c.q.fact.InsertFacts(ctx, chunks, texts, classes, origins,
 		models.Times(observed), models.StampsOf(starts), models.StampsOf(ends),
-		tokens, tagsOfScope, pid, idOf(int64(scope)), string(store.FactActive), scopeKey)
+		tokens, tagsOfScope, pid, idOf(int64(scope)), string(store.FactActive), sc.Key)
 	if err != nil {
 		return nil, fmt.Errorf("write fact: %w", err)
 	}

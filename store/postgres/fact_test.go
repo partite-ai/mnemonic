@@ -17,15 +17,10 @@ func factPartition(t *testing.T, s *Store) (store.ChunkID, store.ScopePass) {
 	var chunk store.ChunkID
 	var pass store.ScopePass
 	var document store.DocumentID
+	// A new partition holds no scope, so the one these tests read is written
+	// here: unsliced, over everything, tagging scope:all.
+	pass = store.ScopePass{Scope: partitionWithScope(t, s, "tenant"), Value: allScopeValue}
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
-			return err
-		}
-		scopes, err := tx.Scopes(ctx)
-		if err != nil {
-			return err
-		}
-		pass = store.ScopePass{Scope: scopes[0].ID, Value: store.ScopeGlobal}
 		id, err := tx.PutDocument(ctx, store.DocumentInput{Time: time.Now()})
 		if err != nil {
 			return err
@@ -65,7 +60,7 @@ func TestPutFactsWritesEveryPartOfAFact(t *testing.T) {
 				Origin:     store.OriginInferred,
 				ObservedAt: observed,
 				Period:     store.TimeRange{Start: start, End: end},
-				Tags:       []store.Tag{{Key: store.ScopeTagKey, Value: store.ScopeGlobal}},
+				Tags:       []store.Tag{{Key: allScopeKey, Value: allScopeValue}},
 				Entities:   []store.EntityID{bob},
 			},
 			{
@@ -114,7 +109,7 @@ func TestPutFactsWritesEveryPartOfAFact(t *testing.T) {
 	if !slices.Equal(f.Entities, []store.EntityID{bob}) {
 		t.Errorf("entities = %v, want %v", f.Entities, []store.EntityID{bob})
 	}
-	if len(f.Tags) != 1 || f.Tags[0].Key != store.ScopeTagKey {
+	if len(f.Tags) != 1 || f.Tags[0].Key != allScopeKey {
 		t.Errorf("tags = %v, want the scope tag", f.Tags)
 	}
 }
@@ -151,6 +146,7 @@ func TestAFactWithNoPeriodReadsBackWithNone(t *testing.T) {
 
 func TestOneNameGivesOneEntityHoweverOftenItIsCreated(t *testing.T) {
 	s := open(t)
+	createPartition(t, s, "tenant")
 	var first, again []store.EntityID
 	write := func(out *[]store.EntityID) {
 		t.Helper()
@@ -184,6 +180,7 @@ func TestOneNameGivesOneEntityHoweverOftenItIsCreated(t *testing.T) {
 // The links of a fact count each entity and each pair one time for the fact.
 func TestTheLinksOfAFactCountEachEntityAndEachPairOneTime(t *testing.T) {
 	s := open(t)
+	createPartition(t, s, "tenant")
 	at := time.Date(2024, 3, 15, 12, 0, 0, 0, time.UTC)
 
 	var ids []store.EntityID
@@ -244,6 +241,7 @@ func TestTheLinksOfAFactCountEachEntityAndEachPairOneTime(t *testing.T) {
 
 func TestAPairCountsTheSameWhicheverOrderItIsNamedIn(t *testing.T) {
 	s := open(t)
+	createPartition(t, s, "tenant")
 	at := time.Now()
 	var ids []store.EntityID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
@@ -274,6 +272,7 @@ func TestAPairCountsTheSameWhicheverOrderItIsNamedIn(t *testing.T) {
 
 func TestEntityCandidatesFindsNamesThatShareTrigrams(t *testing.T) {
 	s := open(t)
+	createPartition(t, s, "tenant")
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		_, err := tx.CreateEntities(ctx, []store.NewEntity{
 			{Name: "Priya Raman", Normalized: "priya raman"},
@@ -319,6 +318,7 @@ func TestEntityCandidatesFindsNamesThatShareTrigrams(t *testing.T) {
 func TestAProbeStaysInsideItsPartition(t *testing.T) {
 	s := open(t)
 	for _, p := range []store.Partition{"one", "two"} {
+		createPartition(t, s, p)
 		if err := s.Write(t.Context(), p, func(ctx context.Context, tx store.WriteTx) error {
 			_, err := tx.CreateEntities(ctx, []store.NewEntity{
 				{Name: "Priya Raman", Normalized: "priya raman"},
@@ -371,7 +371,7 @@ func TestFactsReadTogetherHoldTheirOwnEntities(t *testing.T) {
 		in := func(text string, entities ...store.EntityID) store.FactInput {
 			return store.FactInput{
 				Text: text, Class: store.ClassWorld, Origin: store.OriginStated,
-				ObservedAt: time.Now(), Tags: []store.Tag{globalTag}, Tokens: 4,
+				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4,
 				Entities: entities,
 			}
 		}
@@ -384,7 +384,7 @@ func TestFactsReadTogetherHoldTheirOwnEntities(t *testing.T) {
 			return err
 		}
 		observation, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "moves", Text: "One moved and one stayed.", Facts: ids[:2], Tokens: 6,
 		})
 		return err
@@ -446,7 +446,7 @@ func TestFactsWrittenTogetherAreFoundByTheNamesOfTheirEntities(t *testing.T) {
 		in := func(text string, entities ...store.EntityID) store.FactInput {
 			return store.FactInput{
 				Text: text, Class: store.ClassWorld, Origin: store.OriginStated,
-				ObservedAt: time.Now(), Tags: []store.Tag{globalTag}, Tokens: 4,
+				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4,
 				Entities: entities,
 			}
 		}

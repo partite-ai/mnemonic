@@ -12,18 +12,14 @@ func TestACallNamesEveryChunkItReads(t *testing.T) {
 	at := time.Date(2023, 6, 10, 9, 2, 0, 0, time.UTC)
 	// The store returns the turns before a batch newest first.
 	before := []store.SourceChunk{{
-		Chunk:   store.Chunk{Text: "The black and white design is lovely. Did you make it?", Time: at.Add(-1 * time.Minute)},
-		Speaker: &store.Speaker{Name: "Caroline", Role: store.SpeakerExternal},
+		Chunk: store.Chunk{Text: "The black and white design is lovely. Did you make it?", Time: at.Add(-1 * time.Minute), Speaker: &store.Speaker{Name: "Caroline", Role: store.SpeakerExternal}},
 	}, {
-		Chunk:   store.Chunk{Text: "Look at this bowl!", Time: at.Add(-2 * time.Minute)},
-		Speaker: &store.Speaker{Name: "Melanie", Role: store.SpeakerExternal},
+		Chunk: store.Chunk{Text: "Look at this bowl!", Time: at.Add(-2 * time.Minute), Speaker: &store.Speaker{Name: "Melanie", Role: store.SpeakerExternal}},
 	}}
 	batch := []store.SourceChunk{{
-		Chunk:   store.Chunk{Text: "Yeah, I made it in my class.", Time: at},
-		Speaker: &store.Speaker{Name: "Melanie", Role: store.SpeakerExternal},
+		Chunk: store.Chunk{Text: "Yeah, I made it in my class.", Time: at, Speaker: &store.Speaker{Name: "Melanie", Role: store.SpeakerExternal}},
 	}, {
-		Chunk:   store.Chunk{Text: "It took three weeks.", Time: at.Add(time.Minute)},
-		Speaker: &store.Speaker{Name: "Melanie", Role: store.SpeakerExternal},
+		Chunk: store.Chunk{Text: "It took three weeks.", Time: at.Add(time.Minute), Speaker: &store.Speaker{Name: "Melanie", Role: store.SpeakerExternal}},
 	}}
 	background, source := batchChunks(before, batch)
 
@@ -53,8 +49,7 @@ func TestACallNamesEveryChunkItReads(t *testing.T) {
 
 func TestABatchWithNothingBeforeItIsReadOnItsOwn(t *testing.T) {
 	background, source := batchChunks(nil, []store.SourceChunk{{
-		Chunk:   store.Chunk{Text: "I turned off the retry loop."},
-		Speaker: &store.Speaker{Name: "Ada", Role: store.SpeakerAgent},
+		Chunk: store.Chunk{Text: "I turned off the retry loop.", Speaker: &store.Speaker{Name: "Ada", Role: store.SpeakerAgent}},
 	}})
 	if len(background) != 0 {
 		t.Errorf("the call holds %d chunks of background, want none", len(background))

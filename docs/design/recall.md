@@ -38,7 +38,7 @@ A record matches when it carries any one of the tags. More tags therefore widen
 the result. A recall that names no tag matches every record of the partition.
 
 A scope tag named among the tags is matched like any other tag, so a recall that
-names `user:bob` also gets the facts of the global scope that came from a
+names `user:bob` also gets the facts of an unsliced scope that came from a
 document tagged `user:bob`. The scope tags of a recall narrow to what a scope
 produced: a fact or an observation matches when its own scope tag is any one of
 them. A chunk has no scope tag, because a scope reads a chunk and produces none,
@@ -47,9 +47,9 @@ match both, and a recall that names no scope tag reads every scope. A store can
 keep the records of one scope tag together, so a recall that names its scope
 tags reads those records and no others.
 
-A partition that declares no scope of its own holds its content under the global
-scope, so a recall for the scope tag `$$scope: global` reaches it and a recall
-with no tag reaches it as well. `partitioning.md` gives the global scope.
+A partition that declares one unsliced scope holds all of its content under the
+tag of that scope, so a recall for that scope tag reaches it and a recall with no
+tag reaches it as well. `partitioning.md` gives the two kinds of scope.
 
 Widening is the right default, because the ranked list and the budget do the
 work of narrowing. An intersection of tags is not expressible, and no caller

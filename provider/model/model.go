@@ -7,6 +7,11 @@
 // A provider implements [Model]. What it does is the service: the request, the
 // authentication, the retry, and the shape its own API asks a schema in. What
 // each call means is mnemonic's, and none of it is here.
+//
+// [Provider] chooses which model runs a piece of work. Mnemonic states the
+// partition, the usage type and the model id that the scope of the work holds,
+// and the provider answers with a [Model]. An application that runs one model
+// for everything supplies [SingleModel].
 package model
 
 import (
@@ -71,6 +76,63 @@ type Model interface {
 	// fault that may pass.
 	Ask(ctx context.Context, r *Request, into any) (Usage, error)
 }
+
+// A UsageType is what a model call is for. It names the layer of mnemonic that
+// makes the call, and the two layers ask different things of a model, so an
+// application can answer them with different models.
+//
+// It has no relation to [Usage], which is what one call cost.
+type UsageType string
+
+const (
+	// UsageTypeExtraction reads a chunk into facts, and decides between the
+	// facts of a window.
+	UsageTypeExtraction UsageType = "extraction"
+
+	// UsageTypeConsolidation folds facts into observations, splits an
+	// observation that came to cover more than one topic, and merges two that
+	// say one thing.
+	UsageTypeConsolidation UsageType = "consolidation"
+)
+
+// A Selection is what mnemonic states when it asks a [Provider] for a model.
+//
+// The three fields are what an application needs to choose: which tenant the
+// work is for, what the call is for, and what the scope of that work asked for.
+// Nothing else about the call is here, because a provider answers before the
+// call is built.
+type Selection struct {
+	// Partition is the key of the partition the work belongs to. It is what an
+	// application reads to give one tenant a model of its own.
+	Partition string
+
+	// UsageType is what the call is for.
+	UsageType UsageType
+
+	// Model is the model id that the scope of the work holds. It is the text an
+	// application wrote on that scope, and mnemonic gives it back unread. It is
+	// empty for a scope that names none, and the provider then chooses.
+	Model string
+}
+
+// A Provider returns the model that one piece of work runs on.
+//
+// Mnemonic calls it once for each piece of work, before the call to the model.
+// A provider that returns an error stops that piece of work, which stays in the
+// queue and runs again.
+//
+// An implementation is safe to call from several goroutines at once.
+type Provider interface {
+	Model(ctx context.Context, s Selection) (Model, error)
+}
+
+// SingleModel returns a [Provider] that answers every selection with m. It is
+// what an application supplies when one model runs every call.
+func SingleModel(m Model) Provider { return oneModel{m} }
+
+type oneModel struct{ m Model }
+
+func (o oneModel) Model(context.Context, Selection) (Model, error) { return o.m, nil }
 
 // ErrTruncated reports an answer that stopped at the token limit. What arrived
 // is a part of the answer, and the caller says what was lost.

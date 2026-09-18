@@ -291,6 +291,7 @@ func TestMeaningPullsATurnThatTheWordsMiss(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	prepare(t, e)
 
 	turns := []string{
 		"a large grey animal", "bravo bravo", "charlie charlie", "delta delta",
@@ -547,6 +548,7 @@ func TestASearchStaysInsideItsPartition(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
 	for i, p := range []mnemonic.Partition{"tenant", "other"} {
+		prepareIn(t, e, p)
 		if _, err := e.Ingest(t.Context(), p, mnemonic.DocumentInput{
 			Conversation: "conv-1", Sequence: int64(i),
 		}, strings.NewReader("the elephant belongs to "+string(p))); err != nil {
@@ -614,6 +616,7 @@ func TestAChunkWithNoEmbeddingIsWeighedWithTheOthers(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	conversation(t, e, "conv-1", "alpha alpha", "alpha beta", "alpha gamma", "alpha delta")
 	waitFor(t, "every turn to be embedded", func() bool {
 		return vectors(t, s, 3, "") == 4
@@ -671,6 +674,7 @@ func TestTheRankAttributesSayWhichChunksHoldAVector(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	conversation(t, e, "conv-1", "alpha", "bravo", "charlie", "delta")
 	waitFor(t, "every turn to be embedded", func() bool {
 		return vectors(t, s, 3, "") == 4
@@ -767,6 +771,7 @@ func TestEmbeddingAQueryHoldsNoStoreConnection(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	conversation(t, e, "conv-1", "alpha alpha", "alpha beta", "gamma gamma", "delta delta")
 
 	const recalls = 6
@@ -805,6 +810,7 @@ func TestAChunkOneSearchMissedIsNotScoredAsIfThatSearchNeverRan(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	prepare(t, e)
 
 	turns := []string{
 		"a large grey animal", "bravo bravo", "charlie charlie", "delta delta",
@@ -1065,7 +1071,7 @@ func TestTheRankAttributesOfFactsAndObservations(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		empty, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "Jane", Text: "Jane paints.", Tokens: 3,
 		})
 		return err

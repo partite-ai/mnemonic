@@ -44,8 +44,7 @@ type DocumentInput struct {
 	Time time.Time
 
 	// Tags select the scopes that process this document, and a recall matches
-	// them. A key that starts with [SystemTagPrefix] belongs to mnemonic, and an
-	// ingest that holds one fails with [ErrReservedTag].
+	// them. No key is reserved, because mnemonic writes no tag of its own.
 	Tags []Tag
 
 	// Conversation groups this document with the rest of its conversation. A
@@ -67,13 +66,11 @@ type DocumentInput struct {
 // and the observations later still, because mnemonic distills content on the
 // worker pool.
 //
-// It returns [ErrDuplicateExternalID] when another document in the partition
-// already holds the external identity, and [ErrReservedTag] when a tag key
-// starts with [SystemTagPrefix].
+// It returns [ErrNotFound] when the partition does not exist, because
+// [Engine.CreatePartition] is what writes one, and [ErrDuplicateExternalID]
+// when another document in the partition already holds the external
+// identity.
 func (m *Engine) Ingest(ctx context.Context, p Partition, d DocumentInput, content io.Reader) (DocumentID, error) {
-	if err := d.validate(); err != nil {
-		return 0, err
-	}
 	if d.Time.IsZero() {
 		d.Time = time.Now()
 	}
@@ -83,9 +80,6 @@ func (m *Engine) Ingest(ctx context.Context, p Partition, d DocumentInput, conte
 
 	var id store.DocumentID
 	err := m.store.Write(ctx, store.Partition(p), func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
-			return fmt.Errorf("ensure partition: %w", err)
-		}
 		var err error
 		if id, err = tx.PutDocument(ctx, d.toStore()); err != nil {
 			return fmt.Errorf("put document: %w", err)
@@ -148,15 +142,6 @@ func (d DocumentInput) chunks(content io.Reader, b chunk.Budgets) (iter.Seq[stor
 		}
 	}
 	return seq, &failed
-}
-
-func (d DocumentInput) validate() error {
-	for _, t := range d.Tags {
-		if strings.HasPrefix(t.Key, SystemTagPrefix) {
-			return fmt.Errorf("%w: %q", ErrReservedTag, t.Key)
-		}
-	}
-	return nil
 }
 
 func (d DocumentInput) toStore() store.DocumentInput {

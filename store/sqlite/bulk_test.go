@@ -37,16 +37,16 @@ func TestForgettingAPersonTakesTheContentAndWhatCameFromIt(t *testing.T) {
 	}
 
 	// A fact of each of Bob's documents, and one he wrote himself.
-	var global store.ScopeID
+	var all store.ScopeID
 	held, err := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{})
 	if err != nil {
 		t.Fatalf("Scopes() = %v", err)
 	}
-	global = store.ScopeID(held.Records[0].ID)
+	all = store.ScopeID(held.Records[0].ID)
 	for _, id := range ofBob {
-		factOfChunk(t, s, id, global, "a fact of Bob", store.Tag(bob))
+		factOfChunk(t, s, id, all, "a fact of Bob", store.Tag(bob))
 	}
-	factOfChunk(t, s, hers, global, "a fact of Jane", store.Tag(jane))
+	factOfChunk(t, s, hers, all, "a fact of Jane", store.Tag(jane))
 	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
 		Text: "Bob prefers mornings", Class: mnemonic.ClassWorld, Tags: []mnemonic.Tag{bob},
 	}); err != nil {
@@ -198,7 +198,7 @@ func TestARemovalNamesMoreRecordsThanAStatementBinds(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		obs, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Text: "Bob moved to Lisbon.", Facts: facts,
 		})
 		return err

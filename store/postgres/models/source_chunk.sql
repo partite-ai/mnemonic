@@ -42,6 +42,30 @@ WHERE d.partition_id = h.partition_id
 ORDER BY d.sequence DESC, c.idx DESC
 LIMIT :limit;
 
+-- name: SelectSourceChunksAfter
+-- The chunks that come after one chunk, nearest first. It is the mirror of
+-- SelectSourceChunksBefore, and it walks the other way.
+WITH here AS (
+    SELECT c.idx AS idx, c.document_id AS document_id, d.partition_id AS partition_id,
+           d.conversation AS conversation, d.sequence AS sequence
+    FROM chunks c JOIN documents d ON d.id = c.document_id
+    WHERE c.id = :chunk_id
+)
+SELECT c.id AS id, c.document_id AS document_id, c.idx AS idx, c.text AS text,
+       c.tokens AS tokens, d.sequence AS sequence, d.said_at AS said_at,
+       d.speaker_name AS speaker_name, d.speaker_role AS speaker_role
+FROM chunks c
+JOIN documents d ON d.id = c.document_id
+CROSS JOIN here h
+WHERE d.partition_id = h.partition_id
+  AND (
+        (c.document_id = h.document_id AND c.idx > h.idx)
+     OR (h.conversation <> '' AND d.conversation = h.conversation
+         AND d.sequence > h.sequence)
+  )
+ORDER BY d.sequence, c.idx
+LIMIT :limit;
+
 -- name: SelectSourceChunks
 -- The chunks named, in the order they were said, each with who produced its
 -- document. One extraction call reads a batch of them.

@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"iter"
 	"time"
@@ -234,6 +236,14 @@ func (t *writeTx) SourceChunksBefore(ctx context.Context, id store.ChunkID, limi
 	return t.conn.precedingChunks(ctx, id, limit)
 }
 
+func (t *readTx) SourceChunksAfter(ctx context.Context, id store.ChunkID, limit int) ([]store.SourceChunk, error) {
+	return t.conn.followingChunks(ctx, id, limit)
+}
+
+func (t *writeTx) SourceChunksAfter(ctx context.Context, id store.ChunkID, limit int) ([]store.SourceChunk, error) {
+	return t.conn.followingChunks(ctx, id, limit)
+}
+
 func (t *readTx) SearchText(ctx context.Context, f store.RecallFilter, query string, entities []store.EntityID, limit int) ([]store.RecordRef, error) {
 	return t.conn.searchText(ctx, f, query, entities, limit)
 }
@@ -362,9 +372,8 @@ func (t *systemTx) PlanMerges(ctx context.Context) (int, error) {
 	return t.conn.planMerges(ctx)
 }
 
-func (t *writeTx) EnsurePartition(ctx context.Context) error {
-	_, err := t.conn.ensurePartition(ctx)
-	return err
+func (t *writeTx) CreatePartition(ctx context.Context) error {
+	return t.conn.createPartition(ctx)
 }
 
 // partitionID returns the identity of the partition of this transaction, and
@@ -385,25 +394,49 @@ func (c *conn) partitionID(ctx context.Context) (int64, error) {
 	return c.id, nil
 }
 
-// ensurePartition writes the partition and its global scope if they are
-// absent.
-func (c *conn) ensurePartition(ctx context.Context) (int64, error) {
-	if c.id != 0 {
-		return c.id, nil
-	}
-	// The update changes nothing. It is there so that RETURNING gives back the
-	// row, which a conflict that does nothing would skip.
-	id, err := c.q.partition.UpsertPartition(ctx, string(c.partition))
+func (t *readTx) PartitionExists(ctx context.Context) (bool, error) {
+	return t.conn.partitionExists(ctx)
+}
+
+func (t *writeTx) PartitionExists(ctx context.Context) (bool, error) {
+	return t.conn.partitionExists(ctx)
+}
+
+// partitionExists reports whether the store holds the partition of this
+// transaction. It reads the identity, which creates nothing.
+func (c *conn) partitionExists(ctx context.Context) (bool, error) {
+	id, err := c.partitionID(ctx)
+	return id != 0, err
+}
+
+// requirePartition returns the identity of the partition of this transaction,
+// and [store.ErrNotFound] when the store holds no such partition. Every writer
+// reads it this way, because no write creates a partition.
+func (c *conn) requirePartition(ctx context.Context) (int64, error) {
+	id, err := c.partitionID(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("write partition: %w", err)
+		return 0, err
+	}
+	if id == 0 {
+		return 0, store.ErrNotFound
+	}
+	return id, nil
+}
+
+// createPartition writes the partition of this transaction, and returns
+// [store.ErrPartitionExists] when the store already holds it. The insert
+// returns no row on a conflict, which is how it reports that it wrote nothing.
+// It writes no scope: a new partition holds none.
+func (c *conn) createPartition(ctx context.Context) error {
+	id, err := c.q.partition.InsertPartition(ctx, string(c.partition))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrPartitionExists
+		}
+		return fmt.Errorf("write partition: %w", err)
 	}
 	c.id = id
-	// Every partition holds a global scope, so a partition produces long-term
-	// memory before an application has configured anything.
-	if err := c.q.scope.EnsureScope(ctx, c.id, store.ScopeTagKey, time.Now().UTC()); err != nil {
-		return 0, fmt.Errorf("write global scope: %w", err)
-	}
-	return c.id, nil
+	return nil
 }
 
 func (c *conn) scopes(ctx context.Context) ([]store.Scope, error) {

@@ -30,7 +30,7 @@ func observationsUnderFacts(t *testing.T, s *Store) (single, pair store.Observat
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		single, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "what Bob said", Text: "Bob mentioned Lisbon.",
 			Facts: facts[:1], Tokens: 8,
 			Period:     store.TimeRange{Start: minFactsDay, End: minFactsDay},
@@ -40,7 +40,7 @@ func observationsUnderFacts(t *testing.T, s *Store) (single, pair store.Observat
 			return err
 		}
 		pair, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "where Bob lives", Text: "Bob moved to Lisbon and lives there.",
 			Facts: facts[1:], Tokens: 8,
 			Period:     store.TimeRange{Start: minFactsDay, End: minFactsDay},
@@ -89,8 +89,8 @@ func TestAVectorHoldsTheScopeTagOfItsRecord(t *testing.T) {
 	}
 
 	if got := vectors(t, s, 3, "subject_type = 'fact' AND scope_key = ? AND scope_value = ?",
-		globalTag.Key, globalTag.Value); got != 1 {
-		t.Errorf("%d vectors of facts hold the global scope tag, want the one written", got)
+		allTag.Key, allTag.Value); got != 1 {
+		t.Errorf("%d vectors of facts hold the tag of the unsliced scope, want the one written", got)
 	}
 	if got := vectors(t, s, 3, "subject_type = 'observation' AND scope_key = 'user' AND scope_value = 'bob'"); got != 1 {
 		t.Errorf("%d vectors of observations hold user:bob, want the one written", got)
@@ -98,8 +98,8 @@ func TestAVectorHoldsTheScopeTagOfItsRecord(t *testing.T) {
 	// The tags of a row are every tag of its record, and a tag it does not hold
 	// matches nothing.
 	if got := vectors(t, s, 3, "subject_type = 'fact' AND instr(tags, json_array(?, ?)) > 0",
-		globalTag.Key, globalTag.Value); got != 1 {
-		t.Errorf("%d vectors of facts carry the global tag, want the one written", got)
+		allTag.Key, allTag.Value); got != 1 {
+		t.Errorf("%d vectors of facts carry the all tag, want the one written", got)
 	}
 	if got := vectors(t, s, 3, "instr(tags, json_array('user', 'bo')) > 0"); got != 0 {
 		t.Errorf("%d vectors match a part of a tag, want none", got)

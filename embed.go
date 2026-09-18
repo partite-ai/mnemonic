@@ -11,70 +11,109 @@ import (
 	"github.com/partite-ai/mnemonic/store"
 )
 
-// formats reports whether the embedders of an engine state what they produce,
-// and that the two of them do not produce one format.
+// An embedSet is the embedders of one partition and the batcher of each one.
 //
-// The format decides which vectors a comparison reads and which records a
-// re-embed writes, so an engine that cannot state it is an engine that cannot
-// answer either question.
-func (e *Engine) formats() error {
-	if e.embedder == nil {
-		if e.pending != nil {
-			return errors.New("mnemonic: a pending embedder and no embedder")
-		}
-		return nil
-	}
-	active := e.embedder.Format()
-	if active.Model == "" || active.Dimensions <= 0 {
-		return fmt.Errorf("mnemonic: the embedder states a format of %q and %d dimensions,"+
-			" want a model and a size", active.Model, active.Dimensions)
-	}
-	if e.pending == nil {
-		return nil
-	}
-	pending := e.pending.Format()
-	if pending.Model == "" || pending.Dimensions <= 0 {
-		return fmt.Errorf("mnemonic: the pending embedder states a format of %q and %d"+
-			" dimensions, want a model and a size", pending.Model, pending.Dimensions)
-	}
-	if pending == active {
-		return fmt.Errorf("mnemonic: the pending embedder produces %q of %d dimensions,"+
-			" which the embedder produces", pending.Model, pending.Dimensions)
-	}
-	return nil
+// The batchers are what makes a set a value of the engine and not of the
+// provider: each one holds a goroutine that gathers the texts of the embedding
+// work that runs at one time, and it runs until the engine closes.
+type embedSet struct {
+	held embed.Set
+
+	// active and pending are the batchers of the two embedders. Each one is nil
+	// where the set holds no such embedder.
+	active  *embedBatch
+	pending *embedBatch
 }
 
-// written returns the formats that this engine writes, active first.
-func (e *Engine) written() []embedding.Format {
-	var out []embedding.Format
-	if e.embedder != nil {
-		out = append(out, e.embedder.Format())
+// batches returns the batcher of each embedder of a set, the active one first.
+func (s *embedSet) batches() []*embedBatch {
+	if s == nil {
+		return nil
 	}
-	if e.pending != nil {
-		out = append(out, e.pending.Format())
-	}
-	return out
-}
-
-// batches returns the batcher of each format this engine writes, in the order
-// of [Engine.written].
-func (e *Engine) batches() []*embedBatch {
 	var out []*embedBatch
-	if e.batch != nil {
-		out = append(out, e.batch)
+	if s.active != nil {
+		out = append(out, s.active)
 	}
-	if e.pendingBatch != nil {
-		out = append(out, e.pendingBatch)
+	if s.pending != nil {
+		out = append(out, s.pending)
 	}
 	return out
 }
 
-// embedInto returns the embedding of one text in each format this engine
+// embedSetOf returns the embedders of one partition, and nil for an engine that
+// embeds nothing.
+//
+// The provider is called one time for each partition, and the set it answers
+// with is held for the life of the engine. Two calls for one partition that
+// arrive together may both reach the provider, and one of the two sets is then
+// discarded before its batchers start.
+func (e *Engine) embedSetOf(ctx context.Context, p store.Partition) (*embedSet, error) {
+	if e.embedders == nil {
+		return nil, nil
+	}
+	e.setsMu.Lock()
+	held, ok := e.sets[p]
+	e.setsMu.Unlock()
+	if ok {
+		return held, nil
+	}
+
+	set, err := e.embedders.Embedders(ctx, embedding.Selection{Partition: string(p)})
+	if err != nil {
+		return nil, fmt.Errorf("mnemonic: read the embedders of partition %q: %w", p, err)
+	}
+	if err := embed.Check(set); err != nil {
+		return nil, err
+	}
+
+	e.setsMu.Lock()
+	defer e.setsMu.Unlock()
+	if held, ok := e.sets[p]; ok {
+		return held, nil
+	}
+	// Everything that embeds reads an embedder through the wrapper that checks
+	// what it returns, so no caller checks for itself.
+	made := &embedSet{held: embed.Set{
+		Active:  embed.Checked(set.Active),
+		Pending: embed.Checked(set.Pending),
+	}}
+	// A batcher sends under the context of the engine rather than the context
+	// of whichever piece of work arrived first, so cancelling one piece of work
+	// does not fail the others in its batch.
+	if made.held.Active != nil {
+		made.active = newEmbedBatch(e.work, made.held.Active, e.batchSize, requests(e.workers, e.batchSize))
+	}
+	if made.held.Pending != nil {
+		made.pending = newEmbedBatch(e.work, made.held.Pending, e.batchSize, requests(e.workers, e.batchSize))
+	}
+	if e.sets == nil {
+		e.sets = make(map[store.Partition]*embedSet)
+	}
+	e.sets[p] = made
+	return made, nil
+}
+
+// embedderSet returns the embedders of one partition, without their batchers.
+// It is what extraction and consolidation read: the texts of one call are all
+// in hand, so they go to an embedder together and through no batch.
+func (e *Engine) embedderSet(ctx context.Context, p store.Partition) (embed.Set, error) {
+	set, err := e.embedSetOf(ctx, p)
+	if err != nil || set == nil {
+		return embed.Set{}, err
+	}
+	return set.held, nil
+}
+
+// embedInto returns the embedding of one text in each format the partition
 // writes. The text goes through the batcher of each format, so the embedding
 // work that runs at one time shares requests.
-func (e *Engine) embedInto(ctx context.Context, text string) ([]store.Embedding, error) {
+func (e *Engine) embedInto(ctx context.Context, p store.Partition, text string) ([]store.Embedding, error) {
+	set, err := e.embedSetOf(ctx, p)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]store.Embedding, 0, 2)
-	for _, b := range e.batches() {
+	for _, b := range set.batches() {
 		format, vector, err := b.embed(ctx, text)
 		if err != nil {
 			return nil, err
@@ -90,7 +129,8 @@ func (e *Engine) embedInto(ctx context.Context, text string) ([]store.Embedding,
 	return out, nil
 }
 
-// embed writes the embedding of one record, in each format the engine writes.
+// embed writes the embedding of one record, in each format the partition of
+// that record writes.
 //
 // The job is written with its chunk, and a chunk takes its vectors from this
 // job alone, so the chunk holds none when the job runs. A vector written again
@@ -98,7 +138,11 @@ func (e *Engine) embedInto(ctx context.Context, text string) ([]store.Embedding,
 // the same record twice and leaves it correct.
 func (e *Engine) embed(ctx context.Context, w WorkItem) error {
 	job := w.job
-	if e.batch == nil {
+	set, err := e.embedSetOf(ctx, job.Partition)
+	if err != nil {
+		return w.failed(ctx, WorkFailure{Err: err})
+	}
+	if set == nil || set.active == nil {
 		return w.failed(ctx, WorkFailure{Unready: true, Err: errors.New("no embedder")})
 	}
 	text, err := e.recordText(ctx, job.Partition, job.Subject)
@@ -111,7 +155,7 @@ func (e *Engine) embed(ctx context.Context, w WorkItem) error {
 		return w.claim.Done(ctx, job, func(context.Context, store.WriteTx) error { return nil })
 	}
 
-	got, err := e.embedInto(ctx, text)
+	got, err := e.embedInto(ctx, job.Partition, text)
 	if err != nil {
 		return w.failed(ctx, WorkFailure{Err: err})
 	}
@@ -344,27 +388,31 @@ func (e *Engine) writeReembedded(ctx context.Context, format store.EmbeddingForm
 	return written, nil
 }
 
-// CleanupEmbeddings removes every embedding whose format no embedder of this
-// engine produces.
+// CleanupEmbeddings removes every embedding whose format is not one of keep,
+// over every partition of the store.
 //
-// It is the last step of a move to a new embedding model: the application
-// makes the new embedder the active one, opens an engine that names the old
-// one nowhere, and calls this. The vectors of the old format then go, with the
-// storage they held.
+// It is the last step of a move to a new embedding model: the application makes
+// the new embedder the active one, and once every process has taken it, this
+// removes the vectors of the old format and the storage they held.
 //
-// An engine that holds a pending embedder keeps both formats, so this is safe
-// to call at any point of the move. An engine with no embedder returns an
-// error rather than remove every vector the store holds.
-func (e *Engine) CleanupEmbeddings(ctx context.Context) error {
-	held := e.written()
-	if len(held) == 0 {
-		return errors.New("mnemonic: no embedder, so no format to keep")
+// The formats to keep are stated rather than read from the engine, because an
+// engine with an embedding provider holds a set for each partition and answers
+// for no partition it has not read. An application states every format that any
+// of its processes writes. A call with no format is refused, rather than remove
+// every vector the store holds.
+func (e *Engine) CleanupEmbeddings(ctx context.Context, keep []embedding.Format) error {
+	if len(keep) == 0 {
+		return errors.New("mnemonic: no format to keep")
 	}
-	keep := make([]store.EmbeddingFormat, len(held))
-	for i, f := range held {
-		keep[i] = store.EmbeddingFormat{Model: f.Model, Dimensions: f.Dimensions}
+	formats := make([]store.EmbeddingFormat, len(keep))
+	for i, f := range keep {
+		if f.Model == "" || f.Dimensions <= 0 {
+			return fmt.Errorf("mnemonic: a format to keep of %q and %d dimensions,"+
+				" want a model and a size", f.Model, f.Dimensions)
+		}
+		formats[i] = store.EmbeddingFormat{Model: f.Model, Dimensions: f.Dimensions}
 	}
 	return translate(e.store.WriteSystem(ctx, func(ctx context.Context, tx store.SystemWriteTx) error {
-		return tx.CleanupEmbeddings(ctx, keep)
+		return tx.CleanupEmbeddings(ctx, formats)
 	}))
 }

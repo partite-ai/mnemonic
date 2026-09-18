@@ -16,8 +16,9 @@ package mnemonic
 import "time"
 
 // A Partition is a hard logical boundary, and the unit of multi-tenancy. No
-// operation crosses one. Mnemonic creates a partition when it first ingests
-// into it, so an application declares none in advance.
+// operation crosses one. The application creates a partition with
+// [Engine.CreatePartition] before it ingests into that partition, and mnemonic
+// creates none on its own.
 type Partition string
 
 // A ConversationID groups the documents of one conversation. The application
@@ -117,16 +118,15 @@ func (w TimeWindow) IsZero() bool { return w.From.IsZero() && w.Before.IsZero() 
 // it distills from them.
 //
 // Mnemonic does not interpret tags. It matches them on a recall and passes
-// them to policy. A tag key also declares a scope when a scope names it.
+// them to policy. A tag key also declares a scope when a scope names it, and a
+// scope adds its own tag to every record it produces.
+//
+// No key is reserved. Mnemonic writes no tag of its own, so every tag on a
+// record is one an application chose, either on the document or on a scope.
 type Tag struct {
 	Key   string
 	Value string
 }
-
-// SystemTagPrefix marks a tag key that belongs to mnemonic. An application must not
-// write a tag with this prefix, and an ingest that holds one fails, so the tags
-// mnemonic adds never collide with the tags an application chose.
-const SystemTagPrefix = "$$"
 
 // A SpeakerRole records whether the agent or somebody else produced a
 // document. It covers the main agent and each sub-agent, so a claim about a

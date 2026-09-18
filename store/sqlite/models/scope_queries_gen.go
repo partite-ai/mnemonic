@@ -58,7 +58,7 @@ func (q *generatedScopeQueries) CompleteBackfill(ctx context.Context, scopeID in
 	sqlText__ += "AND partition_id = "
 	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
 	sqlText__ += " "
-	sqlText__ += "AND enabled; "
+	sqlText__ += "AND extraction_enabled; "
 
 	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
 		return buildErr
@@ -290,42 +290,6 @@ func (q *generatedScopeQueries) DeleteScopePendingExtraction(ctx context.Context
 
 }
 
-func (q *generatedScopeQueries) EnsureScope(ctx context.Context, partitionID int64, key string, now time.Time) error {
-	var sqlText__ string
-	vars__ := q.db.CreateVariablesScope()
-	var queryBuildErrs__ []error
-	collectErr__ := func(s string, err error) string {
-		if err != nil {
-			queryBuildErrs__ = append(queryBuildErrs__, err)
-		}
-		return s
-	}
-	_ = collectErr__
-
-	sqlText__ += "INSERT INTO scopes (partition_id, key, name, created_at, updated_at) "
-	sqlText__ += "VALUES ( "
-	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
-	sqlText__ += " "
-	sqlText__ += ", "
-	sqlText__ += vars__.CreatePlaceholder("key", key)
-	sqlText__ += " "
-	sqlText__ += ", 'Global' , "
-	sqlText__ += vars__.CreatePlaceholder("now", now)
-	sqlText__ += " "
-	sqlText__ += ", "
-	sqlText__ += vars__.CreatePlaceholder("now", now)
-	sqlText__ += " "
-	sqlText__ += ") "
-	sqlText__ += "ON CONFLICT (partition_id, key) DO NOTHING; "
-
-	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
-		return buildErr
-	}
-	_, err__ := q.db.Exec(ctx, sqlText__, vars__.QueryArguments()...)
-	return err__
-
-}
-
 func (q *generatedScopeQueries) InsertScope(ctx context.Context, params *ScopeCreateParams) (*Scope, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
@@ -338,14 +302,25 @@ func (q *generatedScopeQueries) InsertScope(ctx context.Context, params *ScopeCr
 	}
 	_ = collectErr__
 
-	sqlText__ += "INSERT INTO scopes (partition_id, key, name, description, "
-	sqlText__ += "extraction_instructions, consolidation_instructions, labels, "
-	sqlText__ += "enabled, ingest_watermark, created_at, updated_at) "
+	sqlText__ += "INSERT INTO scopes (partition_id, kind, key, value, match_prefix, name, description, "
+	sqlText__ += "extraction_instructions, consolidation_instructions, "
+	sqlText__ += "extraction_model, consolidation_model, labels, "
+	sqlText__ += "extraction_enabled, consolidation_enabled, "
+	sqlText__ += "ingest_watermark, created_at, updated_at) "
 	sqlText__ += "VALUES ( "
 	sqlText__ += vars__.CreatePlaceholder("partition_id", params.PartitionID)
 	sqlText__ += " "
 	sqlText__ += ", "
+	sqlText__ += vars__.CreatePlaceholder("kind", params.Kind)
+	sqlText__ += " "
+	sqlText__ += ", "
 	sqlText__ += vars__.CreatePlaceholder("key", params.Key)
+	sqlText__ += " "
+	sqlText__ += ", "
+	sqlText__ += vars__.CreatePlaceholder("value", params.Value)
+	sqlText__ += " "
+	sqlText__ += ", "
+	sqlText__ += vars__.CreatePlaceholder("match_prefix", params.MatchPrefix)
 	sqlText__ += " "
 	sqlText__ += ", "
 	sqlText__ += vars__.CreatePlaceholder("name", params.Name)
@@ -360,10 +335,19 @@ func (q *generatedScopeQueries) InsertScope(ctx context.Context, params *ScopeCr
 	sqlText__ += vars__.CreatePlaceholder("consolidation_instructions", params.ConsolidationInstructions)
 	sqlText__ += " "
 	sqlText__ += ", "
+	sqlText__ += vars__.CreatePlaceholder("extraction_model", params.ExtractionModel)
+	sqlText__ += " "
+	sqlText__ += ", "
+	sqlText__ += vars__.CreatePlaceholder("consolidation_model", params.ConsolidationModel)
+	sqlText__ += " "
+	sqlText__ += ", "
 	sqlText__ += vars__.CreatePlaceholder("labels", converters.JSONValuer(params.Labels))
 	sqlText__ += " "
 	sqlText__ += ", "
-	sqlText__ += vars__.CreatePlaceholder("enabled", params.Enabled)
+	sqlText__ += vars__.CreatePlaceholder("extraction_enabled", params.ExtractionEnabled)
+	sqlText__ += " "
+	sqlText__ += ", "
+	sqlText__ += vars__.CreatePlaceholder("consolidation_enabled", params.ConsolidationEnabled)
 	sqlText__ += " "
 	sqlText__ += ", "
 	sqlText__ += vars__.CreatePlaceholder("ingest_watermark", params.IngestWatermark)
@@ -385,7 +369,7 @@ func (q *generatedScopeQueries) InsertScope(ctx context.Context, params *ScopeCr
 
 	rowIter__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
 
-	cvt__7 := converters.JSONScanner(&result__.Labels)
+	cvt__12 := converters.JSONScanner(&result__.Labels)
 
 	var targets__ []any
 
@@ -411,8 +395,17 @@ func (q *generatedScopeQueries) InsertScope(ctx context.Context, params *ScopeCr
 				case "partition_id":
 					targets__[i__] = &result__.PartitionID
 
+				case "kind":
+					targets__[i__] = &result__.Kind
+
 				case "key":
 					targets__[i__] = &result__.Key
+
+				case "value":
+					targets__[i__] = &result__.Value
+
+				case "match_prefix":
+					targets__[i__] = &result__.MatchPrefix
 
 				case "name":
 					targets__[i__] = &result__.Name
@@ -426,11 +419,20 @@ func (q *generatedScopeQueries) InsertScope(ctx context.Context, params *ScopeCr
 				case "consolidation_instructions":
 					targets__[i__] = &result__.ConsolidationInstructions
 
-				case "labels":
-					targets__[i__] = cvt__7
+				case "extraction_model":
+					targets__[i__] = &result__.ExtractionModel
 
-				case "enabled":
-					targets__[i__] = &result__.Enabled
+				case "consolidation_model":
+					targets__[i__] = &result__.ConsolidationModel
+
+				case "labels":
+					targets__[i__] = cvt__12
+
+				case "extraction_enabled":
+					targets__[i__] = &result__.ExtractionEnabled
+
+				case "consolidation_enabled":
+					targets__[i__] = &result__.ConsolidationEnabled
 
 				case "ingest_watermark":
 					targets__[i__] = &result__.IngestWatermark
@@ -546,7 +548,7 @@ func (q *generatedScopeQueries) ListScopes(ctx context.Context, sort ScopeSort, 
 
 		var result__ PagedRow[Scope, string]
 
-		cvt__10 := converters.JSONScanner(&result__.Row.Labels)
+		cvt__15 := converters.JSONScanner(&result__.Row.Labels)
 
 		for i__, colName__ := range cols__ {
 			switch colName__ {
@@ -557,8 +559,17 @@ func (q *generatedScopeQueries) ListScopes(ctx context.Context, sort ScopeSort, 
 			case "partition_id":
 				targets__[i__] = &result__.Row.PartitionID
 
+			case "kind":
+				targets__[i__] = &result__.Row.Kind
+
 			case "key":
 				targets__[i__] = &result__.Row.Key
+
+			case "value":
+				targets__[i__] = &result__.Row.Value
+
+			case "match_prefix":
+				targets__[i__] = &result__.Row.MatchPrefix
 
 			case "name":
 				targets__[i__] = &result__.Row.Name
@@ -572,11 +583,20 @@ func (q *generatedScopeQueries) ListScopes(ctx context.Context, sort ScopeSort, 
 			case "consolidation_instructions":
 				targets__[i__] = &result__.Row.ConsolidationInstructions
 
-			case "labels":
-				targets__[i__] = cvt__10
+			case "extraction_model":
+				targets__[i__] = &result__.Row.ExtractionModel
 
-			case "enabled":
-				targets__[i__] = &result__.Row.Enabled
+			case "consolidation_model":
+				targets__[i__] = &result__.Row.ConsolidationModel
+
+			case "labels":
+				targets__[i__] = cvt__15
+
+			case "extraction_enabled":
+				targets__[i__] = &result__.Row.ExtractionEnabled
+
+			case "consolidation_enabled":
+				targets__[i__] = &result__.Row.ConsolidationEnabled
 
 			case "ingest_watermark":
 				targets__[i__] = &result__.Row.IngestWatermark
@@ -684,7 +704,7 @@ func (q *generatedScopeQueries) SelectScope(ctx context.Context, scopeID int64, 
 
 	rowIter__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
 
-	cvt__7 := converters.JSONScanner(&result__.Labels)
+	cvt__12 := converters.JSONScanner(&result__.Labels)
 
 	var targets__ []any
 
@@ -710,8 +730,17 @@ func (q *generatedScopeQueries) SelectScope(ctx context.Context, scopeID int64, 
 				case "partition_id":
 					targets__[i__] = &result__.PartitionID
 
+				case "kind":
+					targets__[i__] = &result__.Kind
+
 				case "key":
 					targets__[i__] = &result__.Key
+
+				case "value":
+					targets__[i__] = &result__.Value
+
+				case "match_prefix":
+					targets__[i__] = &result__.MatchPrefix
 
 				case "name":
 					targets__[i__] = &result__.Name
@@ -725,11 +754,20 @@ func (q *generatedScopeQueries) SelectScope(ctx context.Context, scopeID int64, 
 				case "consolidation_instructions":
 					targets__[i__] = &result__.ConsolidationInstructions
 
-				case "labels":
-					targets__[i__] = cvt__7
+				case "extraction_model":
+					targets__[i__] = &result__.ExtractionModel
 
-				case "enabled":
-					targets__[i__] = &result__.Enabled
+				case "consolidation_model":
+					targets__[i__] = &result__.ConsolidationModel
+
+				case "labels":
+					targets__[i__] = cvt__12
+
+				case "extraction_enabled":
+					targets__[i__] = &result__.ExtractionEnabled
+
+				case "consolidation_enabled":
+					targets__[i__] = &result__.ConsolidationEnabled
 
 				case "ingest_watermark":
 					targets__[i__] = &result__.IngestWatermark
@@ -809,7 +847,7 @@ func (q *generatedScopeQueries) SelectScopes(ctx context.Context, partitionID in
 
 		var result__ Scope
 
-		cvt__7 := converters.JSONScanner(&result__.Labels)
+		cvt__12 := converters.JSONScanner(&result__.Labels)
 
 		for i__, colName__ := range cols__ {
 			switch colName__ {
@@ -820,8 +858,17 @@ func (q *generatedScopeQueries) SelectScopes(ctx context.Context, partitionID in
 			case "partition_id":
 				targets__[i__] = &result__.PartitionID
 
+			case "kind":
+				targets__[i__] = &result__.Kind
+
 			case "key":
 				targets__[i__] = &result__.Key
+
+			case "value":
+				targets__[i__] = &result__.Value
+
+			case "match_prefix":
+				targets__[i__] = &result__.MatchPrefix
 
 			case "name":
 				targets__[i__] = &result__.Name
@@ -835,11 +882,20 @@ func (q *generatedScopeQueries) SelectScopes(ctx context.Context, partitionID in
 			case "consolidation_instructions":
 				targets__[i__] = &result__.ConsolidationInstructions
 
-			case "labels":
-				targets__[i__] = cvt__7
+			case "extraction_model":
+				targets__[i__] = &result__.ExtractionModel
 
-			case "enabled":
-				targets__[i__] = &result__.Enabled
+			case "consolidation_model":
+				targets__[i__] = &result__.ConsolidationModel
+
+			case "labels":
+				targets__[i__] = cvt__12
+
+			case "extraction_enabled":
+				targets__[i__] = &result__.ExtractionEnabled
+
+			case "consolidation_enabled":
+				targets__[i__] = &result__.ConsolidationEnabled
 
 			case "ingest_watermark":
 				targets__[i__] = &result__.IngestWatermark
@@ -926,9 +982,37 @@ func (q *generatedScopeQueries) UpdateScope(ctx context.Context, scopeID int64, 
 		sqlText__ += vars__.CreatePlaceholder("labels", converters.JSONValuer(params.Labels))
 		sqlText__ += " "
 	}
-	if params.Enabled.IsSet() {
-		sqlText__ += ", enabled = "
-		sqlText__ += vars__.CreatePlaceholder("enabled", converters.Valuer(params.Enabled, func(src__ bool) driver.Valuer {
+	if params.ExtractionModel.IsSet() {
+		sqlText__ += ", extraction_model = "
+		sqlText__ += vars__.CreatePlaceholder("extraction_model", converters.Valuer(params.ExtractionModel, func(src__ string) driver.Valuer {
+			return basicValuer{src: src__}
+		}))
+		sqlText__ += " "
+	}
+	if params.ConsolidationModel.IsSet() {
+		sqlText__ += ", consolidation_model = "
+		sqlText__ += vars__.CreatePlaceholder("consolidation_model", converters.Valuer(params.ConsolidationModel, func(src__ string) driver.Valuer {
+			return basicValuer{src: src__}
+		}))
+		sqlText__ += " "
+	}
+	if params.Match.IsSet() {
+		sqlText__ += ", match_prefix = "
+		sqlText__ += vars__.CreatePlaceholder("match", converters.Valuer(params.Match, func(src__ string) driver.Valuer {
+			return basicValuer{src: src__}
+		}))
+		sqlText__ += " "
+	}
+	if params.ExtractionEnabled.IsSet() {
+		sqlText__ += ", extraction_enabled = "
+		sqlText__ += vars__.CreatePlaceholder("extraction_enabled", converters.Valuer(params.ExtractionEnabled, func(src__ bool) driver.Valuer {
+			return basicValuer{src: src__}
+		}))
+		sqlText__ += " "
+	}
+	if params.ConsolidationEnabled.IsSet() {
+		sqlText__ += ", consolidation_enabled = "
+		sqlText__ += vars__.CreatePlaceholder("consolidation_enabled", converters.Valuer(params.ConsolidationEnabled, func(src__ bool) driver.Valuer {
 			return basicValuer{src: src__}
 		}))
 		sqlText__ += " "
@@ -949,7 +1033,7 @@ func (q *generatedScopeQueries) UpdateScope(ctx context.Context, scopeID int64, 
 
 	rowIter__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
 
-	cvt__7 := converters.JSONScanner(&result__.Labels)
+	cvt__12 := converters.JSONScanner(&result__.Labels)
 
 	var targets__ []any
 
@@ -975,8 +1059,17 @@ func (q *generatedScopeQueries) UpdateScope(ctx context.Context, scopeID int64, 
 				case "partition_id":
 					targets__[i__] = &result__.PartitionID
 
+				case "kind":
+					targets__[i__] = &result__.Kind
+
 				case "key":
 					targets__[i__] = &result__.Key
+
+				case "value":
+					targets__[i__] = &result__.Value
+
+				case "match_prefix":
+					targets__[i__] = &result__.MatchPrefix
 
 				case "name":
 					targets__[i__] = &result__.Name
@@ -990,11 +1083,20 @@ func (q *generatedScopeQueries) UpdateScope(ctx context.Context, scopeID int64, 
 				case "consolidation_instructions":
 					targets__[i__] = &result__.ConsolidationInstructions
 
-				case "labels":
-					targets__[i__] = cvt__7
+				case "extraction_model":
+					targets__[i__] = &result__.ExtractionModel
 
-				case "enabled":
-					targets__[i__] = &result__.Enabled
+				case "consolidation_model":
+					targets__[i__] = &result__.ConsolidationModel
+
+				case "labels":
+					targets__[i__] = cvt__12
+
+				case "extraction_enabled":
+					targets__[i__] = &result__.ExtractionEnabled
+
+				case "consolidation_enabled":
+					targets__[i__] = &result__.ConsolidationEnabled
 
 				case "ingest_watermark":
 					targets__[i__] = &result__.IngestWatermark

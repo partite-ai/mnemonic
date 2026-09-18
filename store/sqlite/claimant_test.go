@@ -338,13 +338,14 @@ func TestReleasedWorkRecordsNoAttempt(t *testing.T) {
 	s := open(t)
 	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s,
-		mnemonic.WithExtractionModel(&fakeModel{}),
+		extractsWith(&fakeModel{}),
 		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	queued(t, s)
 	q := <-queue
 	extraction := mnemonic.WorkFilter{Types: []mnemonic.WorkType{mnemonic.WorkTypeExtract}}
@@ -674,11 +675,8 @@ func TestASystemWriteAndAPartitionWriteCommitTogether(t *testing.T) {
 		if err := tx.DiscardFailedJobs(ctx, []store.JobID{failed.Records[0].ID}); err != nil {
 			return err
 		}
-		into := tx.In("tenant")
-		if err := into.EnsurePartition(ctx); err != nil {
-			return err
-		}
-		if _, err := into.CreateScope(ctx, store.Scope{Key: "team", Name: "Team"}); err != nil {
+		if _, err := tx.In("tenant").CreateScope(ctx,
+			store.Scope{Key: "team", Name: "Team"}); err != nil {
 			return err
 		}
 		return fail
@@ -702,11 +700,7 @@ func TestASystemWriteAndAPartitionWriteCommitTogether(t *testing.T) {
 		if err := tx.DiscardFailedJobs(ctx, []store.JobID{failed.Records[0].ID}); err != nil {
 			return err
 		}
-		into := tx.In("tenant")
-		if err := into.EnsurePartition(ctx); err != nil {
-			return err
-		}
-		_, err = into.CreateScope(ctx, store.Scope{Key: "team", Name: "Team"})
+		_, err = tx.In("tenant").CreateScope(ctx, store.Scope{Key: "team", Name: "Team"})
 		return err
 	}); err != nil {
 		t.Fatalf("WriteSystem() = %v", err)
@@ -730,11 +724,16 @@ func TestAFencedStoreWritesNothingOnceTheClaimantIsSuperseded(t *testing.T) {
 	}
 	fenced := first.FencedStore()
 
+	// The partition is written before the writes below, because no write of a
+	// scope creates one.
+	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
+		return tx.CreatePartition(ctx)
+	}); err != nil {
+		t.Fatalf("CreatePartition() = %v", err)
+	}
+
 	write := func(text string) error {
 		return fenced.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-			if err := tx.EnsurePartition(ctx); err != nil {
-				return err
-			}
 			_, err := tx.CreateScope(ctx, store.Scope{Key: text, Name: text})
 			return err
 		})
@@ -830,6 +829,7 @@ func TestAQueueThatCannotDeclareItsSchedulesLeavesTheQueueToItsOwner(t *testing.
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	q := <-queue
 
 	failing.fail = true

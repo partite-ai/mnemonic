@@ -48,7 +48,7 @@ func TestExtractionWritesFactsForTheChunk(t *testing.T) {
 
 	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s,
-		mnemonic.WithExtractionModel(x),
+		extractsWith(x),
 		mnemonic.WithAgentName("Ada"),
 		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
@@ -56,8 +56,9 @@ func TestExtractionWritesFactsForTheChunk(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 
-	// The global scope declares the vocabulary, so the label survives.
+	// The unsliced scope declares the vocabulary, so the label survives.
 	declareVocabulary(t, s, []store.Label{{
 		Key:    "topic",
 		Values: []store.LabelValue{{Value: "home"}, {Value: "work"}},
@@ -148,6 +149,7 @@ func TestAnEngineWithNoExtractorLeavesTheWork(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to San Francisco.")); err != nil {
@@ -179,12 +181,13 @@ func TestRemovingADocumentTakesItsExtractionWithIt(t *testing.T) {
 	s := open(t)
 	x := extracting(factOut{Text: "something", Class: "world"})
 	queue := make(chan mnemonic.WorkQueue, 1)
-	e, err := mnemonic.New(s, mnemonic.WithExtractionModel(x),
+	e, err := mnemonic.New(s, extractsWith(x),
 		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 
 	id, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to San Francisco."))
@@ -264,7 +267,7 @@ func TestExtractionDropsALabelTheScopeDidNotDeclare(t *testing.T) {
 	x := extracting(factOut{
 		Text: "something", Class: "world", Labels: map[string]any{"topic": "invented", "colour": "blue"},
 	})
-	// The global scope declares no vocabulary at all, so both are invented.
+	// The unsliced scope declares no vocabulary at all, so both are invented.
 	runExtraction(t, s, x, mnemonic.DocumentInput{}, "Bob said some things.")
 
 	if got := count(t, s, "SELECT count(*) FROM entities"); got != 0 {
@@ -275,24 +278,21 @@ func TestExtractionDropsALabelTheScopeDidNotDeclare(t *testing.T) {
 	}
 }
 
-// declareVocabulary gives the global scope of the partition a vocabulary.
+// declareVocabulary gives the unsliced scope of the partition a vocabulary.
 func declareVocabulary(t *testing.T, s *Store, labels []store.Label) {
 	t.Helper()
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
-			return err
-		}
 		all, err := tx.Scopes(ctx)
 		if err != nil {
 			return err
 		}
 		for _, sc := range all {
-			if sc.IsGlobal() {
+			if sc.Kind == store.ScopeUnsliced {
 				return tx.UpdateScope(ctx, sc.ID,
 					store.ScopeUpdate{Labels: optional.Of(labels)})
 			}
 		}
-		return errors.New("the partition holds no global scope")
+		return errors.New("the partition holds no unsliced scope")
 	}); err != nil {
 		t.Fatalf("declare a vocabulary = %v", err)
 	}
@@ -303,7 +303,7 @@ func runExtraction(t *testing.T, s *Store, x *fakeModel, d mnemonic.DocumentInpu
 	t.Helper()
 	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s, append([]mnemonic.Option{
-		mnemonic.WithExtractionModel(x),
+		extractsWith(x),
 		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }),
 	}, opts...)...)
@@ -311,6 +311,7 @@ func runExtraction(t *testing.T, s *Store, x *fakeModel, d mnemonic.DocumentInpu
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	if _, err := e.Ingest(t.Context(), "tenant", d, strings.NewReader(content)); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
@@ -409,6 +410,7 @@ func TestAnEngineTakesNoWorkItCannotRun(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to San Francisco.")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
@@ -474,7 +476,7 @@ func TestAFactKeepsTheTagsOfTheContentItCameFrom(t *testing.T) {
 		t.Fatalf("read the fact: %v", err)
 	}
 	slices.Sort(got)
-	want := []string{"$$scope:global", "project:localization", "user:bob"}
+	want := []string{"project:localization", "scope:all", "user:bob"}
 	if !slices.Equal(got, want) {
 		t.Errorf("the fact carries %v, want %v", got, want)
 	}

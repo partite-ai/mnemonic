@@ -49,7 +49,7 @@ func groupFact(text string, class store.Class, user string) store.FactInput {
 func TestThePlanningQueuesAPassForEachGroupOfAScope(t *testing.T) {
 	s := open(t)
 	groupedFacts(t, s)
-	e := newEngine(t, s, mnemonic.WithConsolidationModel(&fakeModel{answer: createEach}), mnemonic.WithoutSweeps())
+	e := newEngine(t, s, consolidatesWith(&fakeModel{answer: createEach}), mnemonic.WithoutSweeps())
 
 	for range 2 {
 		if err := e.PlanConsolidation(t.Context()); err != nil {
@@ -74,7 +74,7 @@ func TestAConsolidationOfAScopeRunsEachGroupApart(t *testing.T) {
 		}
 		return createEach(a)
 	}}
-	got := runPass(t, s, user, mnemonic.WithConsolidationModel(c))
+	got := runPass(t, s, user, consolidatesWith(c))
 
 	if got.Facts != 3 || got.Scopes != 1 {
 		t.Errorf("the result holds %d facts over %d scopes, want 3 over 1", got.Facts, got.Scopes)

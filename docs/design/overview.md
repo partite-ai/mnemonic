@@ -63,6 +63,8 @@ The project adds these technical names to the dictionary:
 - **active embedder** — the embedder that a query embeds with.
 - **pending embedder** — a second embedder, in the format an application is
   building out.
+- **embedding provider** — the extension point that states the embedders of one
+  partition.
 - **entity** — a thing that a fact, an observation or a conclusion is about.
 - **experience** — the class of a fact about the agent.
 - **extraction batch** — the run of chunks that one extraction call reads.
@@ -78,8 +80,6 @@ The project adds these technical names to the dictionary:
 - **format** — the shape of the content of a document, which the application
   declares: text, JSON, or JSON lines.
 - **fusion** — the step that merges the candidates of the arms into one order.
-- **global scope** — the scope that every partition holds, which takes every
-  document and needs no tag to select it.
 - **index** — a structure that finds records fast by some property.
 - **label** — one attribute that extraction puts on the facts of a scope, from
   the values that the scope declares.
@@ -89,7 +89,15 @@ The project adds these technical names to the dictionary:
   scope was written, or when a clear returned that scope to its start.
 - **job** — one unit of work in the queue.
 - **job type** — the virtual queue that a job belongs to.
+- **layer** — one of the two parts of mnemonic that call a model: extraction
+  and consolidation. A scope controls both and configures each one.
 - **LLM** — a large language model.
+- **match prefix** — the text that an unsliced scope compares with the start of
+  a tag, where a tag is read as its key, a colon, and its value.
+- **model id** — the name that an application knows a model by, which a scope
+  holds and a model provider reads.
+- **model provider** — the extension point that returns the model for one call,
+  from the partition, the usage type, and the model id.
 - **observation** — a claim that consolidation builds from facts.
 - **origin** — the division of a fact into stated or inferred.
 - **partition** — a hard logical boundary in a store.
@@ -99,9 +107,12 @@ The project adds these technical names to the dictionary:
 - **queue** — the extension point that holds the work that mnemonic has still
   to do.
 - **read transaction** — a unit of store work that reads and writes nothing.
-- **scope** — a configuration record that declares one tag key.
+- **scope** — a configuration record that selects content and applies one tag
+  to the records that content produces.
 - **seed** — one of the records that the search over meaning returned first,
   and whose entities the search over words reads.
+- **sliced scope** — a scope that selects a document by one tag key, and
+  processes that document one time for each value of the key.
 - **splitter window** — the amount of text that the prose splitter holds while
   it chooses a separator.
 - **store** — the extension point that holds memory records.
@@ -113,6 +124,10 @@ The project adds these technical names to the dictionary:
 - **topic** — the one thing that an observation is about.
 - **trigram** — one three-character window of a name, taken after mnemonic pads
   each word of that name.
+- **unsliced scope** — a scope that selects a document by a match prefix, and
+  applies one fixed tag to what it produces.
+- **usage type** — what a model call is for, which names the layer that makes
+  it. A model provider reads it to choose a model.
 - **wave** — the batches of one consolidation group that run at one time.
 - **worker pool** — the extension point that runs the work that mnemonic submits.
 - **working memory** — the view of one conversation through the chunks of its
@@ -147,10 +162,12 @@ The project adds these technical verbs:
 - **recall** — to find the records that answer a query.
 - **re-embed** — to write a vector in a new format for every record that takes
   an embedding and holds none in that format.
-- **clean up** — to remove every embedding whose format no embedder produces.
+- **clean up** — to remove every embedding whose format is not one of the ones
+  an application keeps.
 - **remove** — to delete a record and cascade to what came from it.
 - **reprocess** — to clear a scope and then backfill it.
 - **resolve** — to turn the name of an entity into an entity id.
+- **slice** — to divide the content of a scope by the values of its tag key.
 - **split** — to take one observation apart into an observation for each topic
   that it has come to cover.
 - **tag** — to apply a tag to a document.
@@ -203,8 +220,10 @@ in the process that calls it, on the goroutines that the application supplies.
 ### Little configuration for reasonable behavior
 
 Mnemonic works when the application supplies a store and little else. The
-defaults produce a reasonable result. Scopes, focuses and the parameters of a
-recall each add capability, and an application needs none of them to start.
+defaults produce a reasonable result. An application creates a partition and one
+unsliced scope, and long-term memory works from there. More scopes, focuses and
+the parameters of a recall each add capability, and an application needs none of
+them to start.
 
 ### Focused on memory
 
@@ -284,10 +303,18 @@ Storage, index, embeddings, LLM access, and the worker pool all sit behind
 interfaces. The core depends on the interfaces. The core depends on no
 implementation of them.
 
-An application supplies an LLM for each role rather than one for all of them.
-Extraction reads a chunk and writes claims, consolidation decides what to merge,
-and focus work answers a standing question. The three want different models and
-different settings, and one choice for all three is wrong for at least two.
+An application supplies one model provider, and the provider chooses the model
+for each call. Mnemonic states the partition, the usage type and the model id
+that the scope of the work holds, and the provider answers with a model.
+Extraction reads a chunk and writes claims, and consolidation decides what to
+merge; the two want different models, and a tenant may want different models
+again.
+
+A provider rather than a model for each layer, because the choice is the
+application's configuration and not the engine's. An engine that held one model
+for each layer would make every partition and every scope share it, and an
+application that wanted more would have to build a second engine. A provider
+reads what mnemonic states and answers from whatever it holds.
 
 Each call that can fail, block, or cost money crosses one of these interfaces.
 The set of interfaces therefore also serves as the list of what mnemonic can do

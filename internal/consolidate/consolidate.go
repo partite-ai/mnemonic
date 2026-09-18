@@ -48,7 +48,7 @@ func (e *Engine) RunGroup(ctx context.Context, p store.Partition, g store.Consol
 	defer done()
 
 	var out Result
-	if e.consolidator == nil {
+	if e.models == nil {
 		return out, ErrNoModel
 	}
 	var held store.Scope
@@ -73,12 +73,19 @@ func (e *Engine) RunGroup(ctx context.Context, p store.Partition, g store.Consol
 		// nothing reads them again.
 		return out, nil
 	}
-	if !held.Enabled {
-		// The scope was turned off while the work waited. Its facts and its
-		// observations stay as they are, and a planner queues the pass again
-		// once the scope is enabled.
+	if !held.ConsolidationEnabled {
+		// The consolidation of the scope was turned off while the work waited.
+		// Its facts and its observations stay as they are, and a planner queues
+		// the pass again once that layer is on.
 		return out, nil
 	}
+	// A pass reads one scope, so it runs on the model that scope asked for.
+	m, err := e.modelFor(ctx, p, held.ConsolidationModel)
+	if err != nil {
+		return out, err
+	}
+	e = e.withModel(m)
+
 	// The record is written whether the pass finished or stopped, because a
 	// pass that stopped part of the way through has already written what it
 	// did and the numbers say what that was.

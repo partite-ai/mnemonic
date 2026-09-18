@@ -18,7 +18,7 @@ import (
 func backfilling(t *testing.T, s *Store, x *fakeModel) *mnemonic.Engine {
 	t.Helper()
 	e, err := mnemonic.New(s,
-		mnemonic.WithExtractionModel(x),
+		extractsWith(x),
 		mnemonic.WithExtractionSweep(mnemonic.Schedule{Every: time.Second}),
 		mnemonic.WithWorkers(2),
 		mnemonic.WithWorkFailurePolicy(quiet))
@@ -26,6 +26,7 @@ func backfilling(t *testing.T, s *Store, x *fakeModel) *mnemonic.Engine {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	return e
 }
 
@@ -52,8 +53,8 @@ func TestBackfillReadsTheContentThatCameBeforeTheScope(t *testing.T) {
 		factOut{Text: "Bob moved to Lisbon", Class: "world"},
 	))
 
-	// Three documents, with no scope but the global one. Extraction of the
-	// global scope runs on the pool as they arrive.
+	// Three documents, with no scope but the unsliced one. Extraction of the
+	// unsliced scope runs on the pool as they arrive.
 	documents(t, e, "Bob moved to Lisbon.", "Bob paints.", "Bob runs.")
 	waitForIngest(t, s)
 	before := count(t, s, `SELECT count(*) FROM facts`)

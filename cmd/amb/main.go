@@ -620,16 +620,19 @@ func engineOver(s database, o options) (*mnemonic.Engine, error) {
 	} else if em != nil {
 		opts = append(opts, mnemonic.WithEmbedder(em), mnemonic.WithEmbedBatch(o.embedBatch))
 	}
-	if x, err := extractionModel(o); err != nil {
+	x, err := extractionModel(o)
+	if err != nil {
 		return nil, err
-	} else if x != nil {
-		opts = append(opts, mnemonic.WithExtractionModel(x))
 	}
-	if c, err := consolidationModel(o); err != nil {
+	c, err := consolidationModel(o)
+	if err != nil {
 		return nil, err
-	} else if c != nil {
+	}
+	if x != nil || c != nil {
+		opts = append(opts, mnemonic.WithModelProvider(byJob{extract: x, consolidate: c}))
+	}
+	if c != nil {
 		opts = append(opts,
-			mnemonic.WithConsolidationModel(c),
 			mnemonic.WithConsolidationBatch(o.consolidateBatch),
 			mnemonic.WithConsolidationWaves(o.consolidateWidth),
 			mnemonic.WithCreationBatch(o.consolidateCreation),
@@ -696,6 +699,21 @@ func (o options) httpClient() *http.Client {
 		return nil
 	}
 	return &http.Client{Timeout: o.requestTimeout}
+}
+
+// byJob answers each kind of work with the model that the flags of the run
+// named for it. The benchmark configures its models on the command line and
+// writes no model id on a scope, so the selection it reads is the job.
+type byJob struct {
+	extract     model.Model
+	consolidate model.Model
+}
+
+func (b byJob) Model(_ context.Context, s model.Selection) (model.Model, error) {
+	if s.UsageType == model.UsageTypeConsolidation {
+		return b.consolidate, nil
+	}
+	return b.extract, nil
 }
 
 // extractionModel returns the model that reads chunks into facts, and nothing

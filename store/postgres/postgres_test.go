@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -250,12 +251,12 @@ func TestOpenCreatesTheSchema(t *testing.T) {
 	}
 }
 
-func TestEnsurePartitionCreatesTheGlobalScope(t *testing.T) {
+func TestCreatePartitionWritesNoScope(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()
 
 	if err := s.Write(ctx, "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.EnsurePartition(ctx)
+		return tx.CreatePartition(ctx)
 	}); err != nil {
 		t.Fatalf("Write() = %v", err)
 	}
@@ -268,34 +269,35 @@ func TestEnsurePartitionCreatesTheGlobalScope(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Read() = %v", err)
 	}
-	if len(got) != 1 {
-		t.Fatalf("Scopes() = %v, want the global scope alone", got)
-	}
-	if !got[0].IsGlobal() {
-		t.Errorf("Scopes() = %v, want a global scope", got[0])
+	if len(got) != 0 {
+		t.Errorf("Scopes() = %v, want none for a new partition", got)
 	}
 }
 
-func TestEnsurePartitionRunsTwiceWithOneResult(t *testing.T) {
+func TestCreatePartitionTwiceReportsTheSecond(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()
-	for range 2 {
-		if err := s.Write(ctx, "tenant", func(ctx context.Context, tx store.WriteTx) error {
-			return tx.EnsurePartition(ctx)
-		}); err != nil {
-			t.Fatalf("Write() = %v", err)
-		}
+	create := func() error {
+		return s.Write(ctx, "tenant", func(ctx context.Context, tx store.WriteTx) error {
+			return tx.CreatePartition(ctx)
+		})
 	}
-	var got []store.Scope
-	if err := s.Read(ctx, "tenant", func(ctx context.Context, tx store.ReadTx) error {
+	if err := create(); err != nil {
+		t.Fatalf("CreatePartition() = %v", err)
+	}
+	if err := create(); !errors.Is(err, store.ErrPartitionExists) {
+		t.Errorf("a second CreatePartition() = %v, want ErrPartitionExists", err)
+	}
+	var n int
+	if err := s.ReadSystem(ctx, func(ctx context.Context, tx store.SystemReadTx) error {
 		var err error
-		got, err = tx.Scopes(ctx)
+		n, err = tx.CountPartitions(ctx)
 		return err
 	}); err != nil {
-		t.Fatalf("Read() = %v", err)
+		t.Fatalf("ReadSystem() = %v", err)
 	}
-	if len(got) != 1 {
-		t.Errorf("Scopes() = %v, want one scope after two ensures", got)
+	if n != 1 {
+		t.Errorf("CountPartitions() = %d, want 1 after two creates", n)
 	}
 }
 
@@ -303,7 +305,7 @@ func TestPartitionsDoNotSeeEachOther(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()
 	if err := s.Write(ctx, "one", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.EnsurePartition(ctx)
+		return tx.CreatePartition(ctx)
 	}); err != nil {
 		t.Fatalf("Write() = %v", err)
 	}
@@ -325,7 +327,7 @@ func TestAWriteThatFailsRollsBack(t *testing.T) {
 	ctx := t.Context()
 	want := context.Canceled
 	if err := s.Write(ctx, "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
+		if err := tx.CreatePartition(ctx); err != nil {
 			return err
 		}
 		return want

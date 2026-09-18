@@ -6,12 +6,13 @@ import (
 
 	"github.com/partite-ai/mnemonic/internal/embed"
 	"github.com/partite-ai/mnemonic/provider/embedding"
+	"github.com/partite-ai/mnemonic/store"
 )
 
 // embedObservationActions computes the embedding of every text of the actions that has
 // none. It returns the error of an embedder that failed, and the wave writes
 // nothing.
-func (e *Engine) embedObservationActions(ctx context.Context, actions observationActionSet) error {
+func (e *Engine) embedObservationActions(ctx context.Context, p store.Partition, actions observationActionSet) error {
 	writes := make([]*answerObservation, 0, len(actions))
 	at := make([]int, 0, len(actions))
 	for i := range actions {
@@ -24,7 +25,7 @@ func (e *Engine) embedObservationActions(ctx context.Context, actions observatio
 	if len(writes) == 0 {
 		return nil
 	}
-	if err := e.embedTexts(ctx, writes); err != nil {
+	if err := e.embedTexts(ctx, p, writes); err != nil {
 		return err
 	}
 	for i, w := range writes {
@@ -36,25 +37,29 @@ func (e *Engine) embedObservationActions(ctx context.Context, actions observatio
 // embedTexts computes the embedding of each new and rewritten observation,
 // before any transaction opens.
 //
-// An observation is written with a vector in every format the engine writes,
+// An observation is written with a vector in every format the partition writes,
 // or it is not written. The later waves of a pass find it by meaning, and the
 // check against a near duplicate reads its vector, so an observation without
 // one would be opened again beside itself. A text the embedder would not take
 // fails the work that wrote it, and that work runs again.
-func (e *Engine) embedTexts(ctx context.Context, writes []*answerObservation) error {
+func (e *Engine) embedTexts(ctx context.Context, p store.Partition, writes []*answerObservation) error {
 	if len(writes) == 0 {
 		return nil
+	}
+	set, err := e.embedderSet(ctx, p)
+	if err != nil {
+		return err
 	}
 	// The active embedder writes the vector that a comparison reads, and a
 	// pending one writes a vector beside it in the format an application is
 	// building out.
-	if e.embedder != nil {
-		if err := e.embedWith(ctx, e.embedder, writes, true); err != nil {
+	if set.Active != nil {
+		if err := e.embedWith(ctx, set.Active, writes, true); err != nil {
 			return err
 		}
 	}
-	if e.pending != nil {
-		if err := e.embedWith(ctx, e.pending, writes, false); err != nil {
+	if set.Pending != nil {
+		if err := e.embedWith(ctx, set.Pending, writes, false); err != nil {
 			return err
 		}
 	}

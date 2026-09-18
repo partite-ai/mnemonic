@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/partite-ai/mnemonic"
@@ -11,20 +12,56 @@ import (
 	"github.com/partite-ai/mnemonic/store"
 )
 
-// factIn writes one fact in the global scope of a partition and returns its
-// identity. The write creates the partition if it is absent.
-func factIn(t *testing.T, s *Store, p store.Partition, text string) store.FactID {
+// partitionWithScope writes a partition and the unsliced scope of these tests
+// if they are absent, and returns that scope. A write needs both: a partition
+// comes from a call of its own, and it holds no scope until one is created.
+func partitionWithScope(t *testing.T, s *Store, p store.Partition) store.ScopeID {
 	t.Helper()
-	var id store.FactID
+	var id store.ScopeID
 	if err := s.Write(t.Context(), p, func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
+		if err := tx.CreatePartition(ctx); err != nil && !errors.Is(err, store.ErrPartitionExists) {
 			return err
 		}
-		scopes, err := tx.Scopes(ctx)
+		held, err := tx.Scopes(ctx)
 		if err != nil {
 			return err
 		}
-		made, err := tx.PutFacts(ctx, scopes[0].ID, []store.FactInput{{
+		if len(held) > 0 {
+			id = held[0].ID
+			return nil
+		}
+		id, err = tx.CreateScope(ctx, store.Scope{
+			Name: "All", Kind: store.ScopeUnsliced,
+			Key: allScopeKey, Value: allScopeValue,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("prepare the partition %q: %v", p, err)
+	}
+	return id
+}
+
+// createPartition writes one partition, which every write into it needs. It
+// passes over a partition that is there already, so a test calls it for each
+// write it makes and never has to know which call wrote the record.
+func createPartition(t *testing.T, s *Store, p store.Partition) {
+	t.Helper()
+	err := s.Write(t.Context(), p, func(ctx context.Context, tx store.WriteTx) error {
+		return tx.CreatePartition(ctx)
+	})
+	if err != nil && !errors.Is(err, store.ErrPartitionExists) {
+		t.Fatalf("CreatePartition(%q) = %v", p, err)
+	}
+}
+
+// factIn writes one fact in the unsliced scope of a partition and returns its
+// identity. It writes the partition and that scope if they are absent.
+func factIn(t *testing.T, s *Store, p store.Partition, text string) store.FactID {
+	t.Helper()
+	scope := partitionWithScope(t, s, p)
+	var id store.FactID
+	if err := s.Write(t.Context(), p, func(ctx context.Context, tx store.WriteTx) error {
+		made, err := tx.PutFacts(ctx, scope, []store.FactInput{{
 			Text: text, Class: store.ClassWorld, Origin: store.OriginStated, Tokens: 4,
 		}})
 		if err != nil {
@@ -38,25 +75,19 @@ func factIn(t *testing.T, s *Store, p store.Partition, text string) store.FactID
 	return id
 }
 
-// observationIn writes one observation over the facts named, in the global
+// observationIn writes one observation over the facts named, in the unsliced
 // scope of a partition, and returns its identity.
 func observationIn(t *testing.T, s *Store, p store.Partition, topic, text string, facts []store.FactID) store.ObservationID {
 	t.Helper()
+	scope := partitionWithScope(t, s, p)
 	var id store.ObservationID
 	if err := s.Write(t.Context(), p, func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
-			return err
-		}
-		scopes, err := tx.Scopes(ctx)
-		if err != nil {
-			return err
-		}
-		var err2 error
-		id, err2 = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: scopes[0].ID, ScopeTag: globalTag, Topic: topic,
+		var err error
+		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
+			Scope: scope, ScopeTag: allTag, Topic: topic,
 			Text: text, Class: store.ClassWorld, Facts: facts, Tokens: 6,
 		})
-		return err2
+		return err
 	}); err != nil {
 		t.Fatalf("write an observation in %q: %v", p, err)
 	}
@@ -154,9 +185,9 @@ func TestAListOfPartitionsWithNoLimitReadsAPageOfTheDefaultSize(t *testing.T) {
 	for i := range DefaultPageSize + 1 {
 		p := store.Partition(fmt.Sprintf("tenant-%03d", i))
 		if err := s.Write(t.Context(), p, func(ctx context.Context, tx store.WriteTx) error {
-			return tx.EnsurePartition(ctx)
+			return tx.CreatePartition(ctx)
 		}); err != nil {
-			t.Fatalf("EnsurePartition() = %v", err)
+			t.Fatalf("CreatePartition() = %v", err)
 		}
 	}
 	var got page.Set[store.Partition]
@@ -170,5 +201,69 @@ func TestAListOfPartitionsWithNoLimitReadsAPageOfTheDefaultSize(t *testing.T) {
 	if len(got.Records) != DefaultPageSize || got.Last {
 		t.Errorf("the page holds %d partitions and last = %v, want %d and a page after it",
 			len(got.Records), got.Last, DefaultPageSize)
+	}
+}
+
+// Mnemonic writes no partition on its own. Every write into a partition the
+// store does not hold fails, a read of one writes nothing, and a create of a
+// partition the store holds already reports that it wrote nothing.
+func TestAWriteNeedsThePartitionToExist(t *testing.T) {
+	s := open(t)
+	e := newBareEngine(t, s)
+	ctx := t.Context()
+
+	if _, err := e.Ingest(ctx, "tenant", mnemonic.DocumentInput{},
+		strings.NewReader("a turn")); !errors.Is(err, mnemonic.ErrNotFound) {
+		t.Errorf("Ingest() = %v, want ErrNotFound", err)
+	}
+	if _, err := e.CreateScope(ctx, "tenant", mnemonic.ScopeCreateInput{
+		Name: "Team", Key: "team",
+	}); !errors.Is(err, mnemonic.ErrNotFound) {
+		t.Errorf("CreateScope() = %v, want ErrNotFound", err)
+	}
+	if err := e.WriteFact(ctx, "tenant", mnemonic.WrittenFact{
+		Text: "Bob ships on Friday", Class: mnemonic.ClassWorld,
+	}); !errors.Is(err, mnemonic.ErrNotFound) {
+		t.Errorf("WriteFact() = %v, want ErrNotFound", err)
+	}
+	got, err := e.Recall(ctx, "tenant", mnemonic.RecallQuery{Query: "Bob", Budget: 500})
+	if err != nil || len(got.Records) != 0 {
+		t.Errorf("Recall() of a partition that does not exist = %d records, %v, want none and no error",
+			len(got.Records), err)
+	}
+	if n, err := e.CountPartitions(ctx); err != nil || n != 0 {
+		t.Fatalf("CountPartitions() = %d, %v, want none after calls that each failed", n, err)
+	}
+
+	if err := e.CreatePartition(ctx, "tenant"); err != nil {
+		t.Fatalf("CreatePartition() = %v", err)
+	}
+	if err := e.CreatePartition(ctx, "tenant"); !errors.Is(err, mnemonic.ErrPartitionExists) {
+		t.Errorf("a second CreatePartition() = %v, want ErrPartitionExists", err)
+	}
+	if n, err := e.CountPartitions(ctx); err != nil || n != 1 {
+		t.Errorf("CountPartitions() = %d, %v, want the one that was written", n, err)
+	}
+
+	// The new partition holds no scope. It takes a document and cuts it into
+	// chunks, and it holds no fact until the application declares a scope.
+	held, err := e.Scopes(ctx, "tenant", mnemonic.ScopeSearch{})
+	if err != nil || len(held.Records) != 0 {
+		t.Errorf("Scopes() = %v, %v, want none for a new partition", scopeNames(held), err)
+	}
+	if _, err := e.Ingest(ctx, "tenant", mnemonic.DocumentInput{},
+		strings.NewReader("a turn")); err != nil {
+		t.Errorf("Ingest() into a partition with no scope = %v", err)
+	}
+	if got := count(t, s, `SELECT count(*) FROM chunks`); got != 1 {
+		t.Errorf("%d chunks after the ingest, want the one it cut", got)
+	}
+	if got := count(t, s, `SELECT count(*) FROM pending_extraction`); got != 0 {
+		t.Errorf("%d chunks wait for extraction, want none where no scope selects them", got)
+	}
+	if err := e.WriteFact(ctx, "tenant", mnemonic.WrittenFact{
+		Text: "Bob ships on Friday", Class: mnemonic.ClassWorld,
+	}); !errors.Is(err, mnemonic.ErrScopeDisabled) {
+		t.Errorf("WriteFact() into a partition with no scope = %v, want ErrScopeDisabled", err)
 	}
 }

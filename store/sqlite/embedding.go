@@ -175,10 +175,17 @@ func (c *conn) records(ctx context.Context, refs []store.RecordRef) (store.Recor
 	type from struct {
 		saidAt   time.Time
 		sequence int64
+		speaker  *store.Speaker
 	}
 	doc := make(map[int64]from, len(docs))
 	for _, d := range docs {
-		doc[d.ID] = from{saidAt: d.SaidAt, sequence: d.Sequence}
+		held := from{saidAt: d.SaidAt, sequence: d.Sequence}
+		// A chunk carries the speaker of its document, so a caller that reads a
+		// turn back can state who said it.
+		if name, role := value(d.SpeakerName), value(d.SpeakerRole); name != "" || role != "" {
+			held.speaker = &store.Speaker{Name: name, Role: store.SpeakerRole(role)}
+		}
+		doc[d.ID] = held
 	}
 	// A chunk carries the tags of its document. Extraction reads them to tag
 	// the facts it writes, and a recall returns them with the chunk.
@@ -198,6 +205,7 @@ func (c *conn) records(ctx context.Context, refs []store.RecordRef) (store.Recor
 			Sequence: doc[r.DocumentID].sequence,
 			Time:     doc[r.DocumentID].saidAt,
 			Tags:     tags[r.DocumentID],
+			Speaker:  doc[r.DocumentID].speaker,
 		}
 	}
 	return out, nil

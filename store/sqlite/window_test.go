@@ -2,9 +2,12 @@ package sqlite
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/partite-ai/mnemonic"
 	"github.com/partite-ai/mnemonic/store"
 )
 
@@ -14,7 +17,7 @@ func turnChunks(t *testing.T, s *Store, speakers []string, texts []string) []sto
 	t.Helper()
 	var documents []store.DocumentID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
+		if err := tx.CreatePartition(ctx); err != nil {
 			return err
 		}
 		for i, text := range texts {
@@ -162,7 +165,7 @@ func TestSourceChunksBeforeReadADocumentThatNamesNoSpeaker(t *testing.T) {
 	s := open(t)
 	var documents []store.DocumentID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
+		if err := tx.CreatePartition(ctx); err != nil {
 			return err
 		}
 		for i, text := range []string{"the first session", "the second session"} {
@@ -209,4 +212,81 @@ func TestSourceChunksBeforeReadADocumentThatNamesNoSpeaker(t *testing.T) {
 	if got[0].Speaker != nil {
 		t.Errorf("speaker = %v, want none", got[0].Speaker)
 	}
+}
+
+// An application reads what was said around a chunk it holds: the chunks before
+// it and the chunks after it, nearest first, across the turns of one
+// conversation.
+func TestTheChunksAroundAChunkReadBothWays(t *testing.T) {
+	s := open(t)
+	e := newEngine(t, s)
+
+	for i, text := range []string{
+		"where is my order",
+		"it shipped on Tuesday",
+		"which carrier",
+		"the local post",
+		"thank you",
+	} {
+		if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{
+			Conversation: "one",
+			Sequence:     int64(i + 1),
+		}, strings.NewReader(text)); err != nil {
+			t.Fatalf("Ingest() = %v", err)
+		}
+	}
+
+	// The middle turn, found by reading the conversation back.
+	held, err := e.Recall(t.Context(), "tenant", mnemonic.RecallQuery{Conversation: "one", Budget: 1000})
+	if err != nil {
+		t.Fatalf("Recall() = %v", err)
+	}
+	var middle mnemonic.ChunkID
+	for _, record := range held.Records {
+		if record.Record.Text == "which carrier" {
+			middle = mnemonic.ChunkID(record.Record.Ref.ID)
+		}
+	}
+	if middle == 0 {
+		t.Fatal("the conversation does not hold the turn to read around")
+	}
+
+	before, err := e.ChunksBefore(t.Context(), "tenant", middle, 2)
+	if err != nil {
+		t.Fatalf("ChunksBefore() = %v", err)
+	}
+	if got := chunkTexts(before); !slices.Equal(got, []string{"it shipped on Tuesday", "where is my order"}) {
+		t.Errorf("the chunks before are %v, want the two before it, nearest first", got)
+	}
+
+	after, err := e.ChunksAfter(t.Context(), "tenant", middle, 2)
+	if err != nil {
+		t.Fatalf("ChunksAfter() = %v", err)
+	}
+	if got := chunkTexts(after); !slices.Equal(got, []string{"the local post", "thank you"}) {
+		t.Errorf("the chunks after are %v, want the two after it, nearest first", got)
+	}
+
+	// A limit past the end of the conversation returns what there is.
+	if got, err := e.ChunksAfter(t.Context(), "tenant", middle, 10); err != nil || len(got) != 2 {
+		t.Errorf("ChunksAfter() past the end = %v, %v, want the two that follow", chunkTexts(got), err)
+	}
+
+	// The chunk itself is read by its identity.
+	one, err := e.Chunks(t.Context(), "tenant", []mnemonic.ChunkID{middle})
+	if err != nil {
+		t.Fatalf("Chunks() = %v", err)
+	}
+	if len(one) != 1 || one[0].Text != "which carrier" {
+		t.Errorf("Chunks() = %v, want the chunk named", chunkTexts(one))
+	}
+}
+
+// chunkTexts returns the text of each chunk.
+func chunkTexts(held []mnemonic.Chunk) []string {
+	out := make([]string, 0, len(held))
+	for _, one := range held {
+		out = append(out, one.Text)
+	}
+	return out
 }

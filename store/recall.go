@@ -62,7 +62,7 @@ type RecallFilter struct {
 	// the partition.
 	//
 	// The tag that a scope applies is matched here like any other tag, so a
-	// fact of the global scope that came from a document tagged user:bob
+	// fact of an unsliced scope that came from a document tagged user:bob
 	// matches user:bob. ScopeTags is what narrows to the records a scope
 	// produced.
 	Tags []Tag

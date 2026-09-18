@@ -36,15 +36,15 @@ import (
 // what writes it again.
 //
 // It returns [ErrNotFound] when the partition holds no such scope, and
-// [ErrScopeDisabled] when the scope is not enabled, because no extraction reads
-// the work it would queue.
+// [ErrScopeDisabled] when the extraction of the scope is not enabled, because
+// nothing would read the work it queued.
 func (e *Engine) Backfill(ctx context.Context, p Partition, id ScopeID, from DocumentID) error {
 	err := e.store.Write(ctx, store.Partition(p), func(ctx context.Context, tx store.WriteTx) error {
 		held, err := tx.Scope(ctx, store.ScopeID(id))
 		if err != nil {
 			return err
 		}
-		if !held.Enabled {
+		if !held.ExtractionEnabled {
 			return ErrScopeDisabled
 		}
 		return tx.BackfillScope(ctx, store.ScopeID(id), store.DocumentID(from))
@@ -65,13 +65,15 @@ func (e *Engine) Backfill(ctx context.Context, p Partition, id ScopeID, from Doc
 // returns once that work is queued.
 //
 // It returns [ErrNotFound] when the partition holds no such scope, and
-// [ErrScopeDisabled], with nothing cleared, when the scope is not enabled.
+// [ErrScopeDisabled], with nothing cleared, when the extraction of the scope is
+// not enabled: a backfill queues extraction, and the clear would then remove
+// records that nothing writes again.
 func (e *Engine) ReprocessScope(ctx context.Context, p Partition, id ScopeID) error {
 	held, err := e.Scope(ctx, p, id)
 	if err != nil {
 		return err
 	}
-	if !held.Enabled {
+	if !held.ExtractionEnabled {
 		return ErrScopeDisabled
 	}
 	if err := e.ClearScope(ctx, p, id); err != nil {

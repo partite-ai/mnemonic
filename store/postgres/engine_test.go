@@ -93,6 +93,7 @@ func TestAnEngineEmbedsWhatItIngests(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	prepare(t, e)
 
 	const text = "Bob moved to San Francisco in March."
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
@@ -131,6 +132,7 @@ func TestAnEngineEmbedsEveryChunkOfALongDocument(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	prepare(t, e)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader(strings.Repeat("word ", 100))); err != nil {
@@ -154,6 +156,7 @@ func TestTheVectorComesBackAsItWasWritten(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	prepare(t, e)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("hello")); err != nil {
@@ -374,6 +377,7 @@ func TestASearchReadsOneConversationAtATime(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	prepare(t, e)
 
 	// Two chunks of two conversations, embedded alike.
 	for _, c := range []mnemonic.ConversationID{"conv-1", "conv-2"} {
@@ -421,7 +425,7 @@ func TestASearchReadsOneKindOfRecordAtATime(t *testing.T) {
 	err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		observation, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "where Bob lives", Text: "Bob moved to Lisbon and rents a flat.",
 			Facts: facts, Tokens: 8,
 		})
@@ -472,6 +476,7 @@ func TestAChunkCarriesNoScope(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	prepare(t, e)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("hello")); err != nil {
@@ -542,6 +547,7 @@ func TestAChunkTakesItsConversationAsItsScope(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	prepare(t, e)
 
 	// The working memory read scores the chunks of one conversation against
 	// each other, so that is the set a chunk search is held to.
@@ -568,6 +574,7 @@ func TestAChunkOfNoConversationTakesNoScope(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	prepare(t, e)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("hello")); err != nil {

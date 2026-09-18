@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/partite-ai/mnemonic/provider/embedding"
 	"github.com/partite-ai/mnemonic/store"
 	"github.com/partite-ai/mnemonic/trace"
 )
@@ -32,10 +31,6 @@ type Engine struct {
 	// similarity, to be returned by the arm that searches by meaning.
 	similar float64
 
-	// embedder turns a query into a vector. An engine without one runs no
-	// search by meaning, and a search says so in what it returns.
-	embedder embedding.Embedder
-
 	// most is the ceiling on the depth of a search: the most records that any
 	// arm returns, however large the budget of a recall is. It is
 	// [DefaultCandidates] for an engine that was given no other number.
@@ -45,15 +40,16 @@ type Engine struct {
 // New returns an engine that searches a store.
 //
 // Similar is how near a record must be to what a search asks for to be returned
-// by the arm that searches by meaning. The embedder turns a query into a
-// vector, and an engine without one runs no search by meaning. The last is the
-// ceiling on the depth of a search, and zero or less takes
-// [DefaultCandidates].
-func New(s store.Store, similar float64, em embedding.Embedder, most int) *Engine {
+// by the arm that searches by meaning. The last is the ceiling on the depth of a
+// search, and zero or less takes [DefaultCandidates].
+//
+// The embedder that turns a query into a vector is given to [Engine.Embed],
+// because the embedder of one partition is not the embedder of another.
+func New(s store.Store, similar float64, most int) *Engine {
 	if most < 1 {
 		most = DefaultCandidates
 	}
-	return &Engine{store: s, similar: similar, embedder: em, most: most}
+	return &Engine{store: s, similar: similar, most: most}
 }
 
 // A Hit is one record that the arms found: what each of them said about it,

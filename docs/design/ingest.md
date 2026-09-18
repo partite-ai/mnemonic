@@ -151,7 +151,12 @@ main agent and each sub-agent.
 A **chunk** is one part of the content of one document. Mnemonic divides
 each document into chunks with the algorithm below. A chunk holds the
 text, the position of the chunk in its document, a link to its document, and the
-tags of its document.
+tags, the time and the speaker of its document.
+
+The speaker is on the chunk because both readers of a chunk need it. Extraction
+reads it with the text: a turn away from its speaker says less, and "I made this
+bowl" states who made it only when the name is beside it. A recall returns it,
+so an application that reads a conversation back states who said each turn.
 
 The chunk is the unit that both later stages work on. `recall.md` selects chunks
 when a conversation does not fit in a budget. Extraction reads one chunk at a
@@ -326,14 +331,26 @@ A written fact holds the text that the application supplies. It has no source
 link, and its origin is stated.
 
 The application supplies the tags. Mnemonic stores the fact one time for each
-enabled scope whose key appears in those tags, and one time for the global
-scope when it is on. A written fact with the tags `(user:bob,
-team:engineering)`, in a partition that declares the User and Team scopes,
-becomes three rows. Each row belongs to one scope, so consolidation tracks each
-row on its own and each row feeds the observations of its own scope. A written
-fact that no enabled scope selects is refused, because no row would hold it.
+pass that those tags select, which is the rule that `partitioning.md` gives for a
+chunk. A written fact with the tags `(user:bob, team:engineering)`, in a
+partition that declares the sliced scopes User and Team and one unsliced scope
+that takes everything, becomes three rows. Each row belongs to one scope, so
+consolidation tracks each row on its own and each row feeds the observations of
+its own scope.
 
-A written fact enters consolidation in the way that an extracted fact does.
+A written fact that no pass selects is stored one time, under no scope, with the
+tags the application supplied. A recall returns it like any other fact.
+Consolidation never reads it, because an observation is written from the facts
+of one scope and this fact belongs to none. A partition that declares no scope,
+or whose scopes are all disabled, keeps every written fact this way.
+
+This is what the application asked for. It said to remember something, and
+whether any scope distills what it said is a question for the configuration of
+the partition. A refusal would lose the statement over a question the
+application did not ask.
+
+A written fact that a pass selects enters consolidation in the way that an
+extracted fact does.
 
 ### The tier of a written statement
 
@@ -583,10 +600,30 @@ sqlite-vec extension, and a PostgreSQL provider requires pgvector. Mnemonic
 supplies no path that searches meaning without one. `entities.md` states the
 same for the index that resolution reads.
 
+### Which embedder a partition uses
+
+An application supplies an **embedding provider**, which states the embedders of
+one partition. Mnemonic states the partition, and the provider answers with the
+active embedder and the pending one. An application that runs one embedding
+model for everything supplies a provider that answers the same way for every
+partition, and mnemonic holds the option that builds one.
+
+A provider rather than one embedder for the engine, for the reason that a model
+provider gives in `overview.md`: which model a piece of work runs on is the
+configuration of the application. A product whose tenant configures its own
+embedding model has one embedder for each partition, and a store that takes one
+claimant at a time gives that product one engine, so an engine with one embedder
+would leave it no place to put the second.
+
+An engine reads the set of a partition one time and holds it, with a batcher for
+each embedder in it. A change to which embedder a partition uses therefore
+applies when a new engine opens. The format of a partition holds while its
+records do in any case, because the move below is what changes a format.
+
 ### The move to a new embedding model
 
-An application declares two embedders: the **active** one and, while it moves
-to a new model, a **pending** one.
+A partition has two embedders: the **active** one and, while it moves to a new
+model, a **pending** one.
 
 A query embeds with the active embedder, and a search over meaning reads the
 vectors of that format. A process that holds both embedders embeds each record
@@ -614,11 +651,11 @@ The move takes four steps.
    left out for ever.
 3. Every process takes the new model as its active embedder, and a search over
    meaning reads the new format.
-4. The application calls **cleanup** from an engine that holds no embedder of
-   the old model, once every process holds the new one. Cleanup removes every
-   embedding whose format no embedder of that engine produces. An engine that
-   still holds a pending embedder keeps both formats, and an engine with no
-   embedder refuses it.
+4. The application calls **cleanup** with the formats to keep, once every
+   process holds the new one. Cleanup removes every embedding of every other
+   format. The formats are stated rather than read from the engine, because an
+   engine holds the set of each partition it has read and answers for no
+   partition it has not. A cleanup that names no format is refused.
 
 A text that the new model refuses stays without a vector in the new format, and
 the re-embed reports how many it left. Once cleanup removes the old vector of
@@ -633,8 +670,10 @@ the text it was computed from and no vector in the new format. A record that
 another process gave the new format keeps that vector, and an observation whose
 text was written again takes no vector of the text it held before.
 
-The re-embed and the cleanup read no partition. An embedder belongs to the
-process and not to a tenant, so both cover every partition the store holds.
+The re-embed and the cleanup read no partition: each of them covers every
+partition the store holds. A re-embed writes one format, so an application whose
+partitions hold more than one format runs it one time for each of them, with the
+embedder of that format.
 
 ### What goes into the lexical index
 

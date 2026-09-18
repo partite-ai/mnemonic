@@ -173,6 +173,9 @@ func (s *server) ingest(ctx context.Context, arg ingestArg) (*ingestResult, erro
 		return nil, err
 	}
 	p := partitionOf(arg.Unit)
+	if err := prepare(ctx, e, p); err != nil {
+		return nil, err
+	}
 
 	started := time.Now()
 	for _, d := range arg.Documents {
@@ -756,6 +759,31 @@ func partitionOf(unit string) mnemonic.Partition {
 		return "default"
 	}
 	return mnemonic.Partition(unit)
+}
+
+// prepare writes the partition and the scope that the benchmark runs in, if
+// they are absent. Mnemonic writes neither on its own, and a partition holds no
+// scope until one is written, so a run of the benchmark declares both.
+//
+// The scope is unsliced with an empty match prefix, so it takes every document
+// of its partition and tags what it produces scope:all. The benchmark measures
+// one memory over each unit, and a unit is already one partition, so it needs
+// no second scope and no slice.
+func prepare(ctx context.Context, e *mnemonic.Engine, p mnemonic.Partition) error {
+	err := e.CreatePartition(ctx, p)
+	if err != nil && !errors.Is(err, mnemonic.ErrPartitionExists) {
+		return fmt.Errorf("create the partition %s: %w", p, err)
+	}
+	_, err = e.CreateScope(ctx, p, mnemonic.ScopeCreateInput{
+		Name:  "All",
+		Kind:  mnemonic.ScopeUnsliced,
+		Key:   "scope",
+		Value: "all",
+	})
+	if err != nil && !errors.Is(err, mnemonic.ErrDuplicateScopeKey) {
+		return fmt.Errorf("create the scope of %s: %w", p, err)
+	}
+	return nil
 }
 
 // The layouts that a timestamp of the benchmark arrives in. The datasets are

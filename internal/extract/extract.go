@@ -26,7 +26,7 @@ import (
 // two commit together. It returns [ErrNoModel] when the engine has no model,
 // and the refusal of a model that will not read the batch as it came back.
 func (e *Engine) Batch(ctx context.Context, p store.Partition, batch Batch) (Written, error) {
-	if e.cfg.Model == nil {
+	if e.cfg.Models == nil {
 		return Written{}, ErrNoModel
 	}
 	if len(batch.Chunks) == 0 || len(batch.Scopes) == 0 {
@@ -53,6 +53,14 @@ func (e *Engine) Batch(ctx context.Context, p store.Partition, batch Batch) (Wri
 	run.Scopes = len(batch.Scopes)
 	run.Chunks = len(source.chunks)
 
+	// Every scope of a batch asks for one model, because the scopes that share
+	// a call share the model id as well as the instructions and the vocabulary.
+	m, err := e.modelFor(ctx, p, source.scope.ExtractionModel)
+	if err != nil {
+		return out, err
+	}
+	e = e.withModel(m)
+
 	before, err := e.cfg.Window.read(ctx, e, p, source.chunks[0].ID)
 	if err != nil {
 		return out, err
@@ -71,7 +79,7 @@ func (e *Engine) Batch(ctx context.Context, p store.Partition, batch Batch) (Wri
 	// matters, and a fact is then searchable by meaning the moment it is
 	// written. A batch whose facts cannot be embedded writes none of them, and
 	// the work runs again.
-	vectors, err := e.embedFacts(ctx, found)
+	vectors, err := e.embedFacts(ctx, p, found)
 	if err != nil {
 		return out, err
 	}
@@ -217,7 +225,7 @@ func (e *Engine) batchToExtract(ctx context.Context, p store.Partition, batch Ba
 	covers := make(map[store.ScopeID]bool, len(batch.Scopes))
 	for _, id := range batch.Scopes {
 		sc, ok := out.set.Scope(id)
-		if !ok || !sc.Enabled {
+		if !ok || !sc.ExtractionEnabled {
 			continue
 		}
 		covers[id] = true
@@ -232,7 +240,7 @@ func (e *Engine) batchToExtract(ctx context.Context, p store.Partition, batch Ba
 	out.passes = make(map[store.ChunkID][]store.ScopePass, len(out.chunks))
 	for _, c := range out.chunks {
 		var passes []store.ScopePass
-		for _, pass := range out.set.Passes(c.Tags) {
+		for _, pass := range out.set.ExtractionPasses(c.Tags) {
 			if covers[pass.Scope] {
 				passes = append(passes, pass)
 			}
@@ -427,22 +435,25 @@ func backgroundChunksOfFact(f modelmessages.Fact, byLabel map[string]store.Chunk
 }
 
 // embedFacts returns the embedding of each fact, in the order given, one for
-// each format the engine writes. It returns nothing when the engine has no
-// embedder.
+// each format the partition writes. It returns nothing when the partition has
+// no embedder.
 //
 // The texts of every fact go to each embedder together. A call finds its facts
 // all at one time, so there is nothing to wait for before the request goes.
 //
-// A fact is written with an embedding in every format the engine writes, or it
+// A fact is written with an embedding in every format the partition writes, or it
 // is not written. Consolidation searches by meaning with the vector a pending
 // fact holds, and a move to a new format reads every record in the old one, so
 // a fact without its vectors would be one that neither of them can read. It
 // returns the error of a request that failed, and the work that asked fails
 // with it.
-func (e *Engine) embedFacts(ctx context.Context, facts []modelmessages.Fact) ([][]store.Embedding, error) {
-	embedders := e.embedders()
-	if len(embedders) == 0 || len(facts) == 0 {
+func (e *Engine) embedFacts(ctx context.Context, p store.Partition, facts []modelmessages.Fact) ([][]store.Embedding, error) {
+	if len(facts) == 0 {
 		return nil, nil
+	}
+	embedders, err := e.embedders(ctx, p)
+	if err != nil || len(embedders) == 0 {
+		return nil, err
 	}
 	texts := make([]string, len(facts))
 	for i, f := range facts {
@@ -461,17 +472,17 @@ func (e *Engine) embedFacts(ctx context.Context, facts []modelmessages.Fact) ([]
 	return out, nil
 }
 
-// embedders returns the embedders that write the vectors of a fact, the active
-// one first.
-func (e *Engine) embedders() []embedding.Embedder {
-	var out []embedding.Embedder
-	if e.cfg.Embedder != nil {
-		out = append(out, e.cfg.Embedder)
+// embedders returns the embedders that write the vectors of a fact of one
+// partition, the active one first.
+func (e *Engine) embedders(ctx context.Context, p store.Partition) ([]embedding.Embedder, error) {
+	if e.cfg.Embedders == nil {
+		return nil, nil
 	}
-	if e.cfg.Pending != nil {
-		out = append(out, e.cfg.Pending)
+	set, err := e.cfg.Embedders(ctx, p)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	return set.All(), nil
 }
 
 // dropUndeclaredLabels returns the facts with every label the scope did not

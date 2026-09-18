@@ -389,22 +389,28 @@ type entityQueries interface {
 }
 
 // A Scope is a row of the scopes table.
-// A Scope is a row of the scopes table.
 //
 // The immutable fields are the ones no update of an application writes: the
-// partition and the key it was created with, the state of its backfill, which
-// a backfill moves through a query of its own, and the times of the record,
-// which the store writes. What remains is what [ScopeUpdateParams] holds.
+// partition, what the scope was created to select and to tag with, the state of
+// its backfill, which a backfill moves through a query of its own, and the times
+// of the record, which the store writes. What remains is what
+// [ScopeUpdateParams] holds.
 type Scope struct {
 	ID                        int64  `modelg:"pk,computed"`
 	PartitionID               int64  `modelg:"immutable"`
+	Kind                      int64  `modelg:"immutable"`
 	Key                       string `modelg:"immutable"`
+	Value                     string `modelg:"immutable"`
+	MatchPrefix               string
 	Name                      string
 	Description               string
 	ExtractionInstructions    string
 	ConsolidationInstructions string
+	ExtractionModel           string
+	ConsolidationModel        string
 	Labels                    []store.Label `modelg:"converter:json"`
-	Enabled                   bool
+	ExtractionEnabled         bool
+	ConsolidationEnabled      bool
 	IngestWatermark           int64     `modelg:"immutable"`
 	BackfillPosition          int64     `modelg:"immutable"`
 	CreatedAt                 time.Time `modelg:"immutable"`
@@ -654,7 +660,7 @@ type partitionQueries interface {
 	SelectPartitions(ctx context.Context, partitionIDs IDs) ([]*Partition, error)
 	SelectPartition(ctx context.Context, partitionID int64) (*Partition, error)
 	SelectPartitionByKey(ctx context.Context, key string) ([]int64, error)
-	UpsertPartition(ctx context.Context, key string) (int64, error)
+	InsertPartition(ctx context.Context, key string) (int64, error)
 	ListPartitions(ctx context.Context, sort PartitionSort, order Order,
 		cursor optional.Optional[string], limit optional.Optional[int64],
 	) (PagedRowSet[Partition, string], error)
@@ -697,8 +703,8 @@ type Extraction struct {
 }
 
 type extractionQueries interface {
-	InsertDocumentPendingExtraction(ctx context.Context, documentID int64, globalKey string, createdAt time.Time) error
-	InsertBackfillPendingExtraction(ctx context.Context, scopeID, partitionID, after int64, globalKey string, createdAt time.Time) error
+	InsertDocumentPendingExtraction(ctx context.Context, documentID, unsliced int64, createdAt time.Time) error
+	InsertBackfillPendingExtraction(ctx context.Context, scopeID, partitionID, after, unsliced int64, createdAt time.Time) error
 	DeletePendingExtraction(ctx context.Context, chunkIDs, scopeIDs IDs) error
 	AssignExtractionBatches(ctx context.Context, chunks, tokens int64) error
 	InsertPlannedExtractionJobs(ctx context.Context, jobType, subjectType string, now time.Time) ([]int64, error)
@@ -742,8 +748,8 @@ type ChunkCost struct {
 	Tokens     int64
 }
 
-// A SourceChunk is one chunk that came before another, with the time and the
-// speaker of the document it belongs to.
+// A SourceChunk is one chunk that came before or after another, with the time
+// and the speaker of the document it belongs to.
 //
 // A document that names no speaker holds null in both speaker columns, so they
 // are optional here and read as unset.
@@ -762,6 +768,7 @@ type SourceChunk struct {
 type sourceChunkQueries interface {
 	SelectRecentChunkCosts(ctx context.Context, partitionID int64, conversation string, turns int64, filter ChunkFilter) ([]*ChunkCost, error)
 	SelectSourceChunksBefore(ctx context.Context, chunkID, limit int64) ([]*SourceChunk, error)
+	SelectSourceChunksAfter(ctx context.Context, chunkID, limit int64) ([]*SourceChunk, error)
 	SelectSourceChunks(ctx context.Context, chunkIDs IDs) ([]*SourceChunk, error)
 }
 
@@ -846,7 +853,6 @@ type scopeQueries interface {
 	// the store as it stands.
 	UpdateScope(ctx context.Context, scopeID, partitionID int64, updatedAt time.Time,
 		params *store.ScopeUpdate) (*Scope, error)
-	EnsureScope(ctx context.Context, partitionID int64, key string, now time.Time) error
 	DeleteScope(ctx context.Context, scopeID, partitionID int64) error
 	DeleteScopeObservations(ctx context.Context, scopeID int64) error
 	DeleteScopeFacts(ctx context.Context, scopeID int64) error

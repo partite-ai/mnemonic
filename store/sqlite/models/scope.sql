@@ -4,27 +4,24 @@ SELECT * FROM scopes WHERE partition_id = :partition_id ORDER BY id;
 -- name: SelectScope
 SELECT * FROM scopes WHERE id = :scope_id AND partition_id = :partition_id;
 
--- name: EnsureScope
--- The global scope that every partition holds. It takes the name it is known
--- by, because a list of scopes shows it beside the ones an application wrote.
-INSERT INTO scopes (partition_id, key, name, created_at, updated_at)
-VALUES (:partition_id, :key, 'Global', :now, :now)
-ON CONFLICT (partition_id, key) DO NOTHING;
-
 -- name: InsertScope
-INSERT INTO scopes (partition_id, key, name, description,
-                    extraction_instructions, consolidation_instructions, labels,
-                    enabled, ingest_watermark, created_at, updated_at)
-VALUES (:partition_id, :key, :name, :description,
-        :extraction_instructions, :consolidation_instructions, :labels,
-        :enabled, :ingest_watermark, :created_at, :updated_at)
+INSERT INTO scopes (partition_id, kind, key, value, match_prefix, name, description,
+                    extraction_instructions, consolidation_instructions,
+                    extraction_model, consolidation_model, labels,
+                    extraction_enabled, consolidation_enabled,
+                    ingest_watermark, created_at, updated_at)
+VALUES (:partition_id, :kind, :key, :value, :match_prefix, :name, :description,
+        :extraction_instructions, :consolidation_instructions,
+        :extraction_model, :consolidation_model, :labels,
+        :extraction_enabled, :consolidation_enabled,
+        :ingest_watermark, :created_at, :updated_at)
 RETURNING *;
 
 -- name: UpdateScope
 -- What an application writes on a scope. The fields it leaves out stay as they
--- are, and the key, the backfill and the time it was created are not here to
--- write: the model holds them immutable, so they are absent from the parameters
--- this takes.
+-- are, and the kind, the key, the value, the backfill and the time it was
+-- created are not here to write: the model holds them immutable, so they are
+-- absent from the parameters this takes.
 UPDATE scopes SET updated_at = :updated_at
 --when :name.IsSet
     , name = :name
@@ -41,8 +38,20 @@ UPDATE scopes SET updated_at = :updated_at
 --when :labels.IsSet
     , labels = :labels
 --endwhen
---when :enabled.IsSet
-    , enabled = :enabled
+--when :extraction_model.IsSet
+    , extraction_model = :extraction_model
+--endwhen
+--when :consolidation_model.IsSet
+    , consolidation_model = :consolidation_model
+--endwhen
+--when :match.IsSet
+    , match_prefix = :match
+--endwhen
+--when :extraction_enabled.IsSet
+    , extraction_enabled = :extraction_enabled
+--endwhen
+--when :consolidation_enabled.IsSet
+    , consolidation_enabled = :consolidation_enabled
 --endwhen
 WHERE id = :scope_id AND partition_id = :partition_id
 RETURNING *;
@@ -125,6 +134,7 @@ UPDATE scopes SET ingest_watermark = :watermark, backfill_position = 0
 WHERE id = :scope_id AND partition_id = :partition_id;
 
 -- name: CompleteBackfill
--- The backfill of an enabled scope has queued everything up to its watermark.
+-- The backfill of a scope that extracts has queued everything up to its
+-- watermark.
 UPDATE scopes SET backfill_position = ingest_watermark
-WHERE id = :scope_id AND partition_id = :partition_id AND enabled;
+WHERE id = :scope_id AND partition_id = :partition_id AND extraction_enabled;

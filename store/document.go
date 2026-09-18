@@ -141,20 +141,23 @@ type Chunk struct {
 
 	// Time is the time of the document.
 	Time time.Time
-}
-
-// A SourceChunk is one chunk as an extraction call reads it: its text, where
-// it sits, and who produced the document it belongs to.
-//
-// Extraction reads the speaker with the text, because a turn away from its
-// speaker says less: "I made this bowl" states who made it only when the name
-// is beside it.
-type SourceChunk struct {
-	Chunk
 
 	// Speaker is who produced the document of this chunk. It is nil for a
 	// document that names none.
+	//
+	// A turn away from its speaker says less: "I made this bowl" states who
+	// made it only when the name is beside it. Extraction reads the speaker
+	// with the text for that reason, and a recall returns it so that a caller
+	// can state who said each turn it read back.
 	Speaker *Speaker
+}
+
+// A SourceChunk is one chunk as an extraction call reads it.
+//
+// It is a [Chunk], and it is the type that the reads of extraction return. The
+// speaker is on the chunk itself, because a recall returns it as well.
+type SourceChunk struct {
+	Chunk
 }
 
 // A ChunkCost is one chunk without its text: what it costs against a budget,
@@ -271,9 +274,19 @@ type DocumentReader interface {
 	// document.
 	//
 	// Extraction reads it for the background of a chunk: what was said just
-	// before it. Newest first, so a caller that can afford only a few takes the
-	// nearest ones.
+	// before it. Nearest first, so a caller that can afford only a few takes
+	// the ones closest to the chunk it started from.
 	SourceChunksBefore(ctx context.Context, id ChunkID, limit int) ([]SourceChunk, error)
+
+	// SourceChunksAfter returns the chunks that come after one chunk, nearest
+	// first, up to limit of them. It is the mirror of SourceChunksBefore: after
+	// means later in the same document, and then the chunks of the documents
+	// later in the same conversation.
+	//
+	// An application reads it to show what was said around a chunk it holds.
+	// Nearest first, so a caller that can afford only a few takes the ones
+	// closest to the chunk it started from.
+	SourceChunksAfter(ctx context.Context, id ChunkID, limit int) ([]SourceChunk, error)
 
 	// SourceChunks returns the specified chunks, along with metadata from their
 	// document needed during the extraction process.
@@ -299,8 +312,9 @@ type DocumentWriter interface {
 	// row keeps no copy of it.
 	//
 	// Each chunk waits in the pending set for each enabled scope that selects
-	// the document: the global scope, and every scope whose key a tag of the
-	// document holds. Every chunk of a document takes the same jobs and waits
+	// the document: every sliced scope whose key a tag of the document holds,
+	// and every unsliced scope whose match prefix one of those tags starts
+	// with. Every chunk of a document takes the same jobs and waits
 	// for the same scopes, so a provider writes that work for all of them after
 	// the last chunk, in the same transaction. A chunk and the work it needs
 	// commit together, so no chunk waits on work that was never written.

@@ -14,12 +14,9 @@ import (
 )
 
 func (c *conn) putDocument(ctx context.Context, d store.DocumentInput) (store.DocumentID, error) {
-	pid, err := c.partitionID(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
-		return 0, err
-	}
-	if pid == 0 {
-		return 0, fmt.Errorf("write document: partition %q does not exist", c.partition)
+		return 0, fmt.Errorf("write document: %w", err)
 	}
 	params := &models.DocumentCreateParams{
 		PartitionID:  pid,
@@ -114,7 +111,7 @@ func (c *conn) putChunks(ctx context.Context, d store.DocumentID, jobs []store.C
 		return err
 	}
 
-	err = c.q.extraction.InsertDocumentPendingExtraction(ctx, int64(d), store.ScopeTagKey, now)
+	err = c.q.extraction.InsertDocumentPendingExtraction(ctx, int64(d), int64(store.ScopeUnsliced), now)
 	if err != nil {
 		return fmt.Errorf("write the chunks that wait for extraction: %w", err)
 	}

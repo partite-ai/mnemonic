@@ -201,7 +201,7 @@ func (e *Engine) rebuildOne(ctx context.Context, p store.Partition, sc store.Sco
 			"a call over the %d facts that remain under observation %d wrote no observation",
 			len(facts), o.ID)
 	}
-	if err := e.embedTexts(ctx, writes); err != nil {
+	if err := e.embedTexts(ctx, p, writes); err != nil {
 		return 1, err
 	}
 

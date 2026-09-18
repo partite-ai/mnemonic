@@ -51,12 +51,12 @@ func (q *generatedExtractionQueries) AssignExtractionBatches(ctx context.Context
 	sqlText__ += "calls AS MATERIALIZED ( "
 	sqlText__ += "SELECT id AS scope_id, "
 	sqlText__ += "min(id) OVER ( "
-	sqlText__ += "PARTITION BY partition_id, extraction_instructions, "
+	sqlText__ += "PARTITION BY partition_id, extraction_instructions, extraction_model, "
 	sqlText__ += "CASE WHEN CAST(labels AS TEXT) IN ( '' , '[]' , 'null' ) THEN '' "
 	sqlText__ += "ELSE CAST(labels AS TEXT) END "
 	sqlText__ += ") AS call_id "
 	sqlText__ += "FROM scopes "
-	sqlText__ += "WHERE enabled "
+	sqlText__ += "WHERE extraction_enabled "
 	sqlText__ += "), "
 	sqlText__ += "waiting AS MATERIALIZED ( "
 	sqlText__ += "SELECT p.chunk_id, p.scope_id, k.call_id, c.document_id, c.idx, c.tokens, "
@@ -186,7 +186,7 @@ func (q *generatedExtractionQueries) AssignMergeBatches(ctx context.Context) err
 	sqlText__ += ") AS read_at "
 	sqlText__ += "FROM extraction_conflict x "
 	sqlText__ += "JOIN facts f ON f.id = x.fact_id "
-	sqlText__ += "JOIN scopes s ON s.id = f.scope_id AND s.enabled "
+	sqlText__ += "JOIN scopes s ON s.id = f.scope_id AND s.extraction_enabled "
 	sqlText__ += "JOIN chunks c ON c.id = x.chunk_id "
 	sqlText__ += "JOIN documents d ON d.id = c.document_id "
 	sqlText__ += "WHERE x.job_id IS NULL "
@@ -331,7 +331,7 @@ func (q *generatedExtractionQueries) HoldPlannedMerges(ctx context.Context) erro
 
 }
 
-func (q *generatedExtractionQueries) InsertBackfillPendingExtraction(ctx context.Context, scopeID int64, partitionID int64, after int64, globalKey string, createdAt time.Time) error {
+func (q *generatedExtractionQueries) InsertBackfillPendingExtraction(ctx context.Context, scopeID int64, partitionID int64, after int64, unsliced int64, createdAt time.Time) error {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -361,11 +361,18 @@ func (q *generatedExtractionQueries) InsertBackfillPendingExtraction(ctx context
 	sqlText__ += "AND s.partition_id = "
 	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
 	sqlText__ += " "
-	sqlText__ += "AND s.enabled "
-	sqlText__ += "AND (s.key = "
-	sqlText__ += vars__.CreatePlaceholder("global_key", globalKey)
+	sqlText__ += "AND s.extraction_enabled "
+	sqlText__ += "AND CASE WHEN s.kind = "
+	sqlText__ += vars__.CreatePlaceholder("unsliced", unsliced)
 	sqlText__ += " "
-	sqlText__ += "OR EXISTS (SELECT 1 FROM document_tags t WHERE t.document_id = d.id AND t.key = s.key)) "
+	sqlText__ += "THEN s.match_prefix = '' "
+	sqlText__ += "OR EXISTS (SELECT 1 FROM document_tags t "
+	sqlText__ += "WHERE t.document_id = d.id "
+	sqlText__ += "AND substr(t.key || ':' || t.value, 1, length(s.match_prefix)) "
+	sqlText__ += "= s.match_prefix) "
+	sqlText__ += "ELSE EXISTS (SELECT 1 FROM document_tags t "
+	sqlText__ += "WHERE t.document_id = d.id AND t.key = s.key) "
+	sqlText__ += "END "
 	sqlText__ += "ON CONFLICT DO NOTHING; "
 
 	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
@@ -461,7 +468,7 @@ func (q *generatedExtractionQueries) InsertConsolidationJobs(ctx context.Context
 
 }
 
-func (q *generatedExtractionQueries) InsertDocumentPendingExtraction(ctx context.Context, documentID int64, globalKey string, createdAt time.Time) error {
+func (q *generatedExtractionQueries) InsertDocumentPendingExtraction(ctx context.Context, documentID int64, unsliced int64, createdAt time.Time) error {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -478,15 +485,22 @@ func (q *generatedExtractionQueries) InsertDocumentPendingExtraction(ctx context
 	sqlText__ += vars__.CreatePlaceholder("created_at", createdAt)
 	sqlText__ += " "
 	sqlText__ += "FROM documents d "
-	sqlText__ += "JOIN scopes s ON s.partition_id = d.partition_id AND s.enabled "
+	sqlText__ += "JOIN scopes s ON s.partition_id = d.partition_id AND s.extraction_enabled "
 	sqlText__ += "JOIN chunks c ON c.document_id = d.id "
 	sqlText__ += "WHERE d.id = "
 	sqlText__ += vars__.CreatePlaceholder("document_id", documentID)
 	sqlText__ += " "
-	sqlText__ += "AND (s.key = "
-	sqlText__ += vars__.CreatePlaceholder("global_key", globalKey)
+	sqlText__ += "AND CASE WHEN s.kind = "
+	sqlText__ += vars__.CreatePlaceholder("unsliced", unsliced)
 	sqlText__ += " "
-	sqlText__ += "OR EXISTS (SELECT 1 FROM document_tags t WHERE t.document_id = d.id AND t.key = s.key)) "
+	sqlText__ += "THEN s.match_prefix = '' "
+	sqlText__ += "OR EXISTS (SELECT 1 FROM document_tags t "
+	sqlText__ += "WHERE t.document_id = d.id "
+	sqlText__ += "AND substr(t.key || ':' || t.value, 1, length(s.match_prefix)) "
+	sqlText__ += "= s.match_prefix) "
+	sqlText__ += "ELSE EXISTS (SELECT 1 FROM document_tags t "
+	sqlText__ += "WHERE t.document_id = d.id AND t.key = s.key) "
+	sqlText__ += "END "
 	sqlText__ += "ON CONFLICT DO NOTHING; "
 
 	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
@@ -718,7 +732,7 @@ func (q *generatedExtractionQueries) SelectConsolidationWork(ctx context.Context
 	sqlText__ += "f.scope_id AS scope_id, f.scope_tag_key AS scope_tag_key, "
 	sqlText__ += "f.scope_tag_value AS scope_tag_value, f.class AS class "
 	sqlText__ += "FROM facts f "
-	sqlText__ += "JOIN scopes s ON s.id = f.scope_id AND s.enabled "
+	sqlText__ += "JOIN scopes s ON s.id = f.scope_id AND s.consolidation_enabled "
 	sqlText__ += "JOIN partitions pt ON pt.id = f.partition_id "
 	sqlText__ += "WHERE f.consolidated_at IS NULL "
 	sqlText__ += "AND f.refused_reason IS NULL "
@@ -727,7 +741,7 @@ func (q *generatedExtractionQueries) SelectConsolidationWork(ctx context.Context
 	sqlText__ += "SELECT ob.partition_id, pt.key, ob.scope_id, ob.scope_tag_key, "
 	sqlText__ += "ob.scope_tag_value, ob.class "
 	sqlText__ += "FROM observations ob "
-	sqlText__ += "JOIN scopes s ON s.id = ob.scope_id AND s.enabled "
+	sqlText__ += "JOIN scopes s ON s.id = ob.scope_id AND s.consolidation_enabled "
 	sqlText__ += "JOIN partitions pt ON pt.id = ob.partition_id "
 	sqlText__ += "WHERE ob.removals <> 0 "
 	sqlText__ += ") "
@@ -820,7 +834,7 @@ func (q *generatedExtractionQueries) SelectPartitionConsolidationWork(ctx contex
 	sqlText__ += "f.scope_id AS scope_id, f.scope_tag_key AS scope_tag_key, "
 	sqlText__ += "f.scope_tag_value AS scope_tag_value, f.class AS class "
 	sqlText__ += "FROM facts f "
-	sqlText__ += "JOIN scopes s ON s.id = f.scope_id AND s.enabled "
+	sqlText__ += "JOIN scopes s ON s.id = f.scope_id AND s.consolidation_enabled "
 	sqlText__ += "JOIN partitions pt ON pt.id = f.partition_id "
 	sqlText__ += "WHERE f.partition_id = "
 	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
@@ -839,7 +853,7 @@ func (q *generatedExtractionQueries) SelectPartitionConsolidationWork(ctx contex
 	sqlText__ += "SELECT ob.partition_id, pt.key, ob.scope_id, ob.scope_tag_key, "
 	sqlText__ += "ob.scope_tag_value, ob.class "
 	sqlText__ += "FROM observations ob "
-	sqlText__ += "JOIN scopes s ON s.id = ob.scope_id AND s.enabled "
+	sqlText__ += "JOIN scopes s ON s.id = ob.scope_id AND s.consolidation_enabled "
 	sqlText__ += "JOIN partitions pt ON pt.id = ob.partition_id "
 	sqlText__ += "WHERE ob.partition_id = "
 	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)

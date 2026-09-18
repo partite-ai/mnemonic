@@ -10,7 +10,7 @@ import (
 	"github.com/partite-ai/mnemonic/store/sqlite/models"
 )
 
-// precedingChunks returns the chunks that come before one chunk, newest first.
+// precedingChunks returns the chunks that come before one chunk, nearest first.
 //
 // Before means earlier in the same document, and then the documents earlier in
 // the same conversation. Both sides of the comparison read the conversation
@@ -22,6 +22,19 @@ func (c *conn) precedingChunks(ctx context.Context, id store.ChunkID, limit int)
 	rows, err := c.q.sourceChunk.SelectSourceChunksBefore(ctx, int64(id), int64(limit))
 	if err != nil {
 		return nil, fmt.Errorf("read the chunks before a chunk: %w", err)
+	}
+	return c.sourceChunksOf(ctx, rows)
+}
+
+// followingChunks returns the chunks that come after one chunk, nearest first.
+// It is the mirror of precedingChunks, and it walks the other way.
+func (c *conn) followingChunks(ctx context.Context, id store.ChunkID, limit int) ([]store.SourceChunk, error) {
+	if limit < 1 {
+		return nil, nil
+	}
+	rows, err := c.q.sourceChunk.SelectSourceChunksAfter(ctx, int64(id), int64(limit))
+	if err != nil {
+		return nil, fmt.Errorf("read the chunks after a chunk: %w", err)
 	}
 	return c.sourceChunksOf(ctx, rows)
 }

@@ -185,6 +185,59 @@ func (q *generatedPartitionQueries) DeletePartition(ctx context.Context, key str
 
 }
 
+func (q *generatedPartitionQueries) InsertPartition(ctx context.Context, key string) (int64, error) {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "INSERT INTO partitions (key) VALUES ( "
+	sqlText__ += vars__.CreatePlaceholder("key", key)
+	sqlText__ += " "
+	sqlText__ += ") "
+	sqlText__ += "ON CONFLICT (key) DO NOTHING "
+	sqlText__ += "RETURNING id; "
+
+	var result__ int64
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return result__, buildErr
+	}
+
+	rowIter__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
+
+	var targets__ []any
+
+	for row__, err__ := range rowIter__ {
+		if err__ != nil {
+			return result__, err__
+		}
+
+		if targets__ == nil {
+
+			targets__ = []any{
+
+				&result__,
+			}
+
+		}
+
+		if err := row__.Scan(targets__...); err != nil {
+			return result__, err
+		}
+		return result__, nil
+	}
+
+	return result__, sql.ErrNoRows
+
+}
+
 func (q *generatedPartitionQueries) ListPartitions(ctx context.Context, sort PartitionSort, order Order, cursor optional.Optional[string], limit optional.Optional[int64]) (PagedRowSet[Partition, string], error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
@@ -495,58 +548,5 @@ func (q *generatedPartitionQueries) SelectPartitions(ctx context.Context, partit
 	}
 
 	return allRows__, nil
-
-}
-
-func (q *generatedPartitionQueries) UpsertPartition(ctx context.Context, key string) (int64, error) {
-	var sqlText__ string
-	vars__ := q.db.CreateVariablesScope()
-	var queryBuildErrs__ []error
-	collectErr__ := func(s string, err error) string {
-		if err != nil {
-			queryBuildErrs__ = append(queryBuildErrs__, err)
-		}
-		return s
-	}
-	_ = collectErr__
-
-	sqlText__ += "INSERT INTO partitions (key) VALUES ( "
-	sqlText__ += vars__.CreatePlaceholder("key", key)
-	sqlText__ += " "
-	sqlText__ += ") "
-	sqlText__ += "ON CONFLICT (key) DO UPDATE SET key = excluded.key "
-	sqlText__ += "RETURNING id; "
-
-	var result__ int64
-
-	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
-		return result__, buildErr
-	}
-
-	rowIter__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
-
-	var targets__ []any
-
-	for row__, err__ := range rowIter__ {
-		if err__ != nil {
-			return result__, err__
-		}
-
-		if targets__ == nil {
-
-			targets__ = []any{
-
-				&result__,
-			}
-
-		}
-
-		if err := row__.Scan(targets__...); err != nil {
-			return result__, err
-		}
-		return result__, nil
-	}
-
-	return result__, sql.ErrNoRows
 
 }

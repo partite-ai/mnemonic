@@ -17,7 +17,7 @@ import (
 func consolidatedInto(t *testing.T, s *Store, answer func(a *ask) (any, error), opts ...mnemonic.Option) {
 	t.Helper()
 	c := &fakeModel{answer: answer}
-	e := consolidating(t, s, append(opts, mnemonic.WithConsolidationModel(c))...)
+	e := consolidating(t, s, append(opts, consolidatesWith(c))...)
 	defer e.Close(false)
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)

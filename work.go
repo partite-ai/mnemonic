@@ -39,7 +39,7 @@ const (
 	// WorkTypeConsolidate runs a consolidation pass over one group of a scope: the
 	// records of the scope that hold one scope tag value and one class.
 	// The planning below queues it, and an engine runs it only when
-	// [WithConsolidationModel] gave it a model.
+	// [WithModelProvider] gave it a model provider.
 	WorkTypeConsolidate WorkType = "consolidate"
 
 	// WorkTypePlanExtraction packs the chunks that wait for extraction into
@@ -375,19 +375,19 @@ func (w WorkItem) Release(ctx context.Context) error {
 }
 
 // runnable returns the kinds of work this engine can run: the kinds it holds a
-// provider for, and the planning whose schedule it runs.
+// provider for, and the planning whose schedule it runs. One model provider
+// serves every call to a model, so an engine that holds one runs every kind of
+// work that calls one.
 func (q *workQueue) runnable() []WorkType {
 	var out []WorkType
-	if q.engine.extractor != nil {
+	if q.engine.models != nil {
 		out = append(out, WorkTypeExtract)
-	}
-	if q.engine.extractor != nil {
 		out = append(out, WorkTypeMergeFacts)
 	}
-	if q.engine.embedder != nil {
+	if q.engine.embedders != nil {
 		out = append(out, WorkTypeEmbed)
 	}
-	if q.engine.consolidator != nil {
+	if q.engine.models != nil {
 		out = append(out, WorkTypeConsolidate)
 	}
 	// The planning of work calls no model, so a process runs it whatever

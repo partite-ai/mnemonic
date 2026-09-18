@@ -14,9 +14,9 @@ import (
 // extractWork reads the batch of chunks that a job names and stores the facts
 // they hold.
 func (e *Engine) extractWork(ctx context.Context, w WorkItem) error {
-	// A process with no model steps aside before it reads the job, so another
-	// process runs the work and no attempt counts against it here.
-	if e.extractor == nil {
+	// A process with no model provider steps aside before it reads the job, so
+	// another process runs the work and no attempt counts against it here.
+	if e.models == nil {
 		return w.failed(ctx, WorkFailure{Unready: true, Err: extract.ErrNoModel})
 	}
 	batch, err := jobs.DecodeExtract(w.job.Payload)
@@ -36,7 +36,7 @@ func (e *Engine) extractWork(ctx context.Context, w WorkItem) error {
 // mergeWork reads the facts of the boundary that a job names and marks the ones
 // that another fact of that boundary replaces.
 func (e *Engine) mergeWork(ctx context.Context, w WorkItem) error {
-	if e.extractor == nil {
+	if e.models == nil {
 		return w.failed(ctx, WorkFailure{Unready: true, Err: extract.ErrNoModel})
 	}
 	payload, err := jobs.DecodeMergeFacts(w.job.Payload)

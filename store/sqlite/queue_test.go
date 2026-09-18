@@ -18,11 +18,6 @@ import (
 func abandoned(t *testing.T, s *Store, kinds ...store.JobType) *mnemonic.Engine {
 	t.Helper()
 	e := newEngine(t, s, mnemonic.WithoutSweeps())
-	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.EnsurePartition(ctx)
-	}); err != nil {
-		t.Fatalf("EnsurePartition() = %v", err)
-	}
 	specs := make([]store.JobSpec, len(kinds))
 	for i, kind := range kinds {
 		specs[i] = store.JobSpec{
@@ -157,7 +152,7 @@ func TestAnAbandonedConsolidationPassIsNotKept(t *testing.T) {
 	}}
 	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s,
-		mnemonic.WithConsolidationModel(c),
+		consolidatesWith(c),
 		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }),
 		mnemonic.WithWorkFailurePolicy(func(context.Context, mnemonic.WorkFailure) mnemonic.WorkAction {
@@ -168,6 +163,7 @@ func TestAnAbandonedConsolidationPassIsNotKept(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
 		Text: "Bob moved to Lisbon", Class: mnemonic.ClassWorld,
 	}); err != nil {
@@ -227,8 +223,10 @@ func pagedFailed(cursor string) mnemonic.FailedWorkSearch {
 
 func TestPartitionsListsWhatTheStoreHoldsAndRemovesOne(t *testing.T) {
 	s := open(t)
-	e := newEngine(t, s, mnemonic.WithoutSweeps())
+	// The store holds the partitions this test writes and no other.
+	e := newBareEngine(t, s, mnemonic.WithoutSweeps())
 	for _, p := range []mnemonic.Partition{"alice", "bob", "carol"} {
+		prepareIn(t, e, p)
 		if _, err := e.Ingest(t.Context(), p, mnemonic.DocumentInput{
 			Tags: []mnemonic.Tag{{Key: "user", Value: string(p)}},
 		}, strings.NewReader("a turn of "+string(p))); err != nil {

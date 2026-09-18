@@ -273,7 +273,8 @@ type RunSearch struct {
 }
 
 // ErrNoConsolidator reports a consolidation pass on an engine that has no model
-// to run it with. [WithConsolidationModel] supplies one.
+// to run it with: one that was given no model provider, or whose provider
+// answered with none. [WithModelProvider] supplies the provider.
 var ErrNoConsolidator = errors.New("mnemonic: the engine has no consolidator")
 
 // ErrPassFailed reports a consolidation pass that stopped before it read
@@ -352,7 +353,7 @@ func (e *Engine) ConsolidateScope(ctx context.Context, p Partition, id ScopeID) 
 // consolidate queues the passes, waits for them, and adds up what they did.
 func (e *Engine) consolidate(ctx context.Context, p Partition, only optional.Optional[store.ScopeID]) (*ConsolidationResult, error) {
 	var out ConsolidationResult
-	if e.consolidator == nil {
+	if e.models == nil {
 		return &out, ErrNoConsolidator
 	}
 	started := time.Now()
@@ -514,7 +515,7 @@ func (e *Engine) consolidateWork(ctx context.Context, w WorkItem) error {
 			Err: fmt.Errorf("a pass reads a scope, and this job is for a %s", job.Subject.Type),
 		})
 	}
-	if e.consolidator == nil {
+	if e.models == nil {
 		return w.failed(ctx, WorkFailure{Unready: true, Err: ErrNoConsolidator})
 	}
 	group, err := jobs.DecodeConsolidate(job.Payload)

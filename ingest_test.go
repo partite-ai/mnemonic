@@ -51,8 +51,8 @@ func (f *fakeTx) PutEmbeddings(_ context.Context, e []store.RecordEmbedding) err
 	return nil
 }
 
-func (f *fakeTx) EnsurePartition(context.Context) error {
-	f.calls = append(f.calls, "EnsurePartition")
+func (f *fakeTx) CreatePartition(context.Context) error {
+	f.calls = append(f.calls, "CreatePartition")
 	return nil
 }
 
@@ -189,7 +189,7 @@ func ingest(m *Engine, d DocumentInput, content string) (DocumentID, error) {
 }
 
 func TestIngestWritesTheDocumentAndItsChunks(t *testing.T) {
-	m, s := newFake(t, store.Scope{ID: 7, Key: "user", Enabled: true})
+	m, s := newFake(t, store.Scope{ID: 7, Key: "user", ExtractionEnabled: true, ConsolidationEnabled: true})
 
 	id, err := ingest(m, DocumentInput{
 		ExternalID: "msg-1",
@@ -218,14 +218,14 @@ func TestIngestWritesTheDocumentAndItsChunks(t *testing.T) {
 	}
 }
 
-// Ingest reads no scope. It creates the partition, which holds the global
-// scope, before it writes, and the store puts the chunks in the pending set.
-func TestIngestCreatesThePartitionBeforeItWrites(t *testing.T) {
-	m, s := newFake(t, store.Scope{ID: 7, Key: "user", Enabled: true})
+// Ingest reads no scope and creates no partition. It writes the document and
+// its chunks, and the store puts the chunks in the pending set.
+func TestIngestWritesTheDocumentAndItsChunksAlone(t *testing.T) {
+	m, s := newFake(t, store.Scope{ID: 7, Key: "user", ExtractionEnabled: true, ConsolidationEnabled: true})
 	if _, err := ingest(m, DocumentInput{Tags: []Tag{{Key: "user", Value: "bob"}}}, "hello"); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	want := []string{"EnsurePartition", "PutDocument", "PutChunks"}
+	want := []string{"PutDocument", "PutChunks"}
 	if !slices.Equal(s.tx.calls, want) {
 		t.Errorf("calls = %v, want %v", s.tx.calls, want)
 	}
@@ -243,7 +243,7 @@ func TestIngestTurnsIndexingIntoWorkAndAFlag(t *testing.T) {
 		{IndexNone, false, 0},
 	}
 	for _, c := range cases {
-		m, s := newFake(t, store.Scope{ID: 1, Key: "user", Enabled: true})
+		m, s := newFake(t, store.Scope{ID: 1, Key: "user", ExtractionEnabled: true, ConsolidationEnabled: true})
 		if _, err := ingest(m, DocumentInput{
 			Indexing: c.indexing,
 			Tags:     []Tag{{Key: "user", Value: "bob"}},
@@ -326,14 +326,18 @@ func TestIngestCarriesTheSpeaker(t *testing.T) {
 	}
 }
 
-func TestIngestRejectsAReservedTagKey(t *testing.T) {
+// No tag key is reserved, because mnemonic writes no tag of its own. A key of
+// any shape is ingested and matched like the rest.
+func TestIngestTakesATagKeyOfAnyShape(t *testing.T) {
 	m, s := newFake(t)
-	_, err := ingest(m, DocumentInput{Tags: []Tag{{Key: SystemTagPrefix + "scope", Value: "mine"}}}, "hello")
-	if !errors.Is(err, ErrReservedTag) {
-		t.Errorf("Ingest() = %v, want ErrReservedTag", err)
+	if _, err := ingest(m, DocumentInput{Tags: []Tag{{Key: "$$scope", Value: "mine"}}}, "hello"); err != nil {
+		t.Errorf("Ingest() = %v, want the document written", err)
 	}
-	if s.writes != 0 {
-		t.Errorf("opened %d write transactions, want none", s.writes)
+	if s.writes != 1 {
+		t.Errorf("opened %d write transactions, want the one that wrote it", s.writes)
+	}
+	if len(s.tx.doc.Tags) != 1 || s.tx.doc.Tags[0].Key != "$$scope" {
+		t.Errorf("the document holds the tags %v, want the one it was given", s.tx.doc.Tags)
 	}
 }
 
@@ -412,7 +416,7 @@ func (f *failingReader) Read(p []byte) (int, error) {
 
 // A document of several chunks gives the store the jobs of every chunk once.
 func TestIngestGivesTheStoreTheWorkOfEveryChunk(t *testing.T) {
-	s := &fakeStore{tx: &fakeTx{scopes: []store.Scope{{ID: 1, Key: "user", Enabled: true}}}}
+	s := &fakeStore{tx: &fakeTx{scopes: []store.Scope{{ID: 1, Key: "user", ExtractionEnabled: true, ConsolidationEnabled: true}}}}
 	m := newEngine(t, s, WithChunkBudget(20))
 
 	if _, err := m.Ingest(context.Background(), "tenant", DocumentInput{

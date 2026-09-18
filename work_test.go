@@ -246,9 +246,9 @@ func TestADispatcherTakesTheWorkItAsksFor(t *testing.T) {
 	s := &fakeStore{tx: &fakeTx{}, claim: c}
 	took := make(chan int, 4)
 
-	// An engine takes only work it can run, so this one holds a model for the
-	// extraction it asks for.
-	e, err := New(s, WithExtractionModel(silentModel{}), WithWorkDispatcher(func(ctx context.Context, q WorkQueue) {
+	// An engine takes only work it can run, so this one holds a model provider
+	// for the extraction it asks for.
+	e, err := New(s, WithModelProvider(model.SingleModel(silentModel{})), WithWorkDispatcher(func(ctx context.Context, q WorkQueue) {
 		for ctx.Err() == nil {
 			items, err := q.TakeWork(ctx, 2, WorkFilter{Types: []WorkType{WorkTypeExtract}})
 			if err != nil || len(items) == 0 {

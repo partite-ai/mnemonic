@@ -33,7 +33,7 @@ func anObservation(t *testing.T, s *Store, pass store.ScopePass, facts []store.F
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "Bob", Text: "Bob lives in Lisbon.", Facts: facts, Tokens: 8,
 		})
 		return err
@@ -113,7 +113,7 @@ func TestAPassWritesAgainWhatLostAFact(t *testing.T) {
 		return actionsOut{Dispositions: opens("CREATED-1", "Bob",
 			"Bob lives in Lisbon.", []string{a.Facts()[0]})}, nil
 	}}
-	got := runPass(t, s, pass.Scope, mnemonic.WithConsolidationModel(c))
+	got := runPass(t, s, pass.Scope, consolidatesWith(c))
 
 	if got.Rebuilt != 1 || got.Stale != 0 {
 		t.Errorf("the pass rebuilt %d and left %d stale, want the one it wrote again",
@@ -143,7 +143,7 @@ func TestARebuildGivesBackTheFactsItsTextLeftOut(t *testing.T) {
 			return store.FactInput{
 				Text: text, Class: store.ClassWorld, Origin: store.OriginInferred,
 				ObservedAt: time.Date(2024, 3, 15, 12, 0, 0, 0, time.UTC),
-				Tags:       []store.Tag{globalTag}, Tokens: 8, Period: period,
+				Tags:       []store.Tag{allTag}, Tokens: 8, Period: period,
 			}
 		}
 		var err error
@@ -180,7 +180,7 @@ func TestARebuildGivesBackTheFactsItsTextLeftOut(t *testing.T) {
 		return actionsOut{Dispositions: opens("CREATED-1", "Bob",
 			"Bob lives in Lisbon.", []string{key[1]})}, nil
 	}}
-	got := runPass(t, s, pass.Scope, mnemonic.WithConsolidationModel(c))
+	got := runPass(t, s, pass.Scope, consolidatesWith(c))
 
 	if got.Rebuilt != 1 || got.Restored != 1 {
 		t.Errorf("the pass rebuilt %d and restored %d, want the one observation and the fact its text left out",
@@ -227,7 +227,7 @@ func TestAnObservationThatLostEveryFactIsArchived(t *testing.T) {
 		called++
 		return nil, nil
 	}}
-	got := runPass(t, s, pass.Scope, mnemonic.WithConsolidationModel(c))
+	got := runPass(t, s, pass.Scope, consolidatesWith(c))
 	if got.Archived != 1 {
 		t.Errorf("the pass archived %d observations, want the one that was left empty", got.Archived)
 	}
@@ -254,7 +254,7 @@ func TestAnObservationThatIsRefusedStaysDirty(t *testing.T) {
 	c := &fakeModel{answer: func(*ask) (any, error) {
 		return nil, &provider.Refusal{Reason: "the content was refused"}
 	}}
-	got := runPass(t, s, pass.Scope, mnemonic.WithConsolidationModel(c))
+	got := runPass(t, s, pass.Scope, consolidatesWith(c))
 	if got.Stale != 1 || got.Rebuilt != 0 {
 		t.Errorf("the pass rebuilt %d and left %d stale, want the one it could not write",
 			got.Rebuilt, got.Stale)
@@ -309,7 +309,7 @@ func TestARebuildWritesNothingFromAFactRemovedDuringItsCall(t *testing.T) {
 				}
 				return answer(calls, a.Facts()), nil
 			}}
-			runPass(t, s, pass.Scope, mnemonic.WithConsolidationModel(c))
+			runPass(t, s, pass.Scope, consolidatesWith(c))
 
 			if calls != 2 {
 				t.Errorf("the pass made %d calls, want one that wrote nothing and one that wrote", calls)
@@ -346,7 +346,7 @@ func TestARebuildThatCannotEmbedFailsThePass(t *testing.T) {
 	c := &fakeModel{answer: func(a *ask) (any, error) {
 		return actionsOut{Dispositions: opens("CREATED-1", "Bob", "Bob lives there.", a.Facts())}, nil
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c),
+	e := consolidating(t, s, consolidatesWith(c),
 		mnemonic.WithEmbedder(&haltingEmbedder{stopped: true}))
 	if _, err := e.ConsolidateScope(t.Context(), "tenant", mnemonic.ScopeID(pass.Scope)); !errors.Is(err, mnemonic.ErrPassFailed) {
 		t.Fatalf("ConsolidateScope() = %v, want ErrPassFailed", err)

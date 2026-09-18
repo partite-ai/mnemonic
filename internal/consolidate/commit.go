@@ -34,7 +34,7 @@ func (e *Engine) finishObservationActions(ctx context.Context, p store.Partition
 	}
 
 	at = time.Now()
-	err = e.embedObservationActions(ctx, actions)
+	err = e.embedObservationActions(ctx, p, actions)
 	out.EmbedTime += time.Since(at)
 	if err != nil {
 		return out, nil, nil, nil, err
@@ -47,7 +47,7 @@ func (e *Engine) finishObservationActions(ctx context.Context, p store.Partition
 	}
 
 	at = time.Now()
-	err = e.embedObservationActions(ctx, actions)
+	err = e.embedObservationActions(ctx, p, actions)
 	out.EmbedTime += time.Since(at)
 	if err != nil {
 		return out, nil, nil, nil, err

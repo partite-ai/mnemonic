@@ -51,7 +51,7 @@ func spreadVectors(t *testing.T, s *Store, n int) {
 func bulkVectors(t *testing.T, s *Store, n int) {
 	t.Helper()
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.EnsurePartition(ctx)
+		return tx.CreatePartition(ctx)
 	}); err != nil {
 		t.Fatalf("write the partition: %v", err)
 	}
@@ -59,7 +59,7 @@ func bulkVectors(t *testing.T, s *Store, n int) {
 		INSERT INTO embeddings (partition_id, subject_type, model, dimensions,
 		                        scope_key, scope_value, class, subject_id,
 		                        active, facts, tags, embedding)
-		SELECT p.id, 'fact', $1, $2, '$$scope', 'global', 'world', g, true, 0, '[]'::jsonb,
+		SELECT p.id, 'fact', $1, $2, '$$scope', 'all', 'world', g, true, 0, '[]'::jsonb,
 		       ('[' || random() || ',' || random() || ',' || random() || ']')::vector
 		FROM partitions p, generate_series(1, $3) AS g
 		WHERE p.key = 'tenant'`,

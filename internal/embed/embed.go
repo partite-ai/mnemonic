@@ -97,3 +97,66 @@ func describes(res embedding.Result, texts int) error {
 	}
 	return nil
 }
+
+// A Set is the embedders of one partition, checked.
+type Set struct {
+	// Active is the embedder whose format a comparison reads, and Pending is
+	// the one in the format an application is building out. Either can be nil.
+	Active  embedding.Embedder
+	Pending embedding.Embedder
+}
+
+// Embedders returns the embedders of one partition. A partition that embeds
+// nothing has a zero [Set].
+type Embedders func(ctx context.Context, p store.Partition) (Set, error)
+
+// All returns the embedders of a set, the active one first.
+func (s Set) All() []embedding.Embedder {
+	var out []embedding.Embedder
+	if s.Active != nil {
+		out = append(out, s.Active)
+	}
+	if s.Pending != nil {
+		out = append(out, s.Pending)
+	}
+	return out
+}
+
+// Format is the format that the active embedder produces, and the zero format
+// for a set with no active embedder. It is the format that a comparison reads.
+func (s Set) Format() store.EmbeddingFormat {
+	if s.Active == nil {
+		return store.EmbeddingFormat{}
+	}
+	held := s.Active.Format()
+	return store.EmbeddingFormat{Model: held.Model, Dimensions: held.Dimensions}
+}
+
+// Check reports whether a set from a provider describes itself: an embedder
+// that states a format, and a pending embedder that states another one.
+func Check(s embedding.Set) error {
+	if s.Active == nil {
+		if s.Pending != nil {
+			return errors.New("mnemonic: a pending embedder and no embedder")
+		}
+		return nil
+	}
+	active := s.Active.Format()
+	if active.Model == "" || active.Dimensions <= 0 {
+		return fmt.Errorf("mnemonic: the embedder states a format of %q and %d dimensions,"+
+			" want a model and a size", active.Model, active.Dimensions)
+	}
+	if s.Pending == nil {
+		return nil
+	}
+	pending := s.Pending.Format()
+	if pending.Model == "" || pending.Dimensions <= 0 {
+		return fmt.Errorf("mnemonic: the pending embedder states a format of %q and %d"+
+			" dimensions, want a model and a size", pending.Model, pending.Dimensions)
+	}
+	if pending == active {
+		return fmt.Errorf("mnemonic: the pending embedder produces %q of %d dimensions,"+
+			" which the embedder produces", pending.Model, pending.Dimensions)
+	}
+	return nil
+}

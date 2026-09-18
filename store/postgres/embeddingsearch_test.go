@@ -32,12 +32,12 @@ func factsWith(t *testing.T, s *Store, chunk store.ChunkID, scope store.ScopeID,
 	return ids
 }
 
-// fact returns a fact of the global scope with a vector and the tags given.
+// fact returns a fact of the unsliced scope with a vector and the tags given.
 func fact(text string, vector []float32, tags ...store.Tag) store.FactInput {
 	return store.FactInput{
 		Text: text, Class: store.ClassWorld, Origin: store.OriginStated,
 		ObservedAt: time.Date(2024, 3, 15, 12, 0, 0, 0, time.UTC),
-		Tags:       append([]store.Tag{globalTag}, tags...), Tokens: 4,
+		Tags:       append([]store.Tag{allTag}, tags...), Tokens: 4,
 		Embeddings: []store.Embedding{{Format: searchFormat, Vector: vector}},
 	}
 }
@@ -113,7 +113,7 @@ func TestASearchByMeaningReadsHowManyFactsAnObservationHolds(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "Bob", Text: "Bob moved to Lisbon.", Facts: facts[:1], Tokens: 8,
 			Embeddings: []store.Embedding{{Format: searchFormat, Vector: near}},
 		})
@@ -170,7 +170,7 @@ func TestASearchByMeaningReadsTheTimeWindowFromTheRecord(t *testing.T) {
 }
 
 // ScopeTags narrows to the facts a scope produced for one value, and Tags
-// matches any tag a fact carries. A fact of the global scope that came from a
+// matches any tag a fact carries. A fact of the unsliced scope that came from a
 // document tagged user:bob carries user:bob, so Tags returns it and ScopeTags
 // does not. Every arm and the measure agree.
 func TestScopeTagsNarrowToTheFactsThatAScopeProduced(t *testing.T) {
@@ -185,7 +185,7 @@ func TestScopeTagsNarrowToTheFactsThatAScopeProduced(t *testing.T) {
 		t.Fatalf("CreateScope() = %v", err)
 	}
 	bob := store.Tag{Key: "user", Value: "bob"}
-	global := factsWith(t, s, chunk, pass.Scope, fact("Bob moved to Lisbon", near, bob))
+	all := factsWith(t, s, chunk, pass.Scope, fact("Bob moved to Lisbon", near, bob))
 	scoped := fact("Bob moved to Lisbon", far)
 	scoped.Tags = []store.Tag{bob}
 	ofUser := factsWith(t, s, chunk, user, scoped)
@@ -197,7 +197,7 @@ func TestScopeTagsNarrowToTheFactsThatAScopeProduced(t *testing.T) {
 	if got, want := nearestOf(t, s, byScope, 10), []int64{int64(ofUser[0])}; !slices.Equal(got, want) {
 		t.Errorf("the search by meaning of the scope found %v, want %v", got, want)
 	}
-	if got, want := nearestOf(t, s, byTag, 10), []int64{int64(global[0]), int64(ofUser[0])}; !slices.Equal(got, want) {
+	if got, want := nearestOf(t, s, byTag, 10), []int64{int64(all[0]), int64(ofUser[0])}; !slices.Equal(got, want) {
 		t.Errorf("the search by meaning of the tag found %v, want %v", got, want)
 	}
 
@@ -254,7 +254,7 @@ func TestASearchByMeaningReturnsTheEntitiesOfItsSeeds(t *testing.T) {
 			return err
 		}
 		_, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "Ann", Text: "Ann and Di.", Facts: []store.FactID{ids[0], ids[2]}, Tokens: 4,
 			Embeddings: []store.Embedding{{Format: searchFormat, Vector: near}},
 		})

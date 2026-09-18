@@ -27,9 +27,15 @@ var (
 	// second ingest under one key has no meaning and mnemonic refuses it.
 	ErrDuplicateExternalID = errors.New("mnemonic: external id already in use")
 
-	// ErrDuplicateScopeKey reports a scope whose tag key another scope of the
-	// partition already declares. One key names one scope, so two would make
-	// the pass that a chunk falls in ambiguous.
+	// ErrPartitionExists reports a create of a partition that the store already
+	// holds. Nothing is written.
+	ErrPartitionExists = errors.New("mnemonic: partition already exists")
+
+	// ErrDuplicateScopeKey reports a scope whose tag another scope of the
+	// partition already applies. Two scopes that applied one tag would make the
+	// scope of a record ambiguous. A sliced scope claims its key with no value,
+	// so a partition holds one sliced scope for each key, and two unsliced
+	// scopes share a key when their values differ.
 	ErrDuplicateScopeKey = errors.New("mnemonic: scope key already in use")
 
 	// ErrObservationChanged reports a write built from a state of an
@@ -86,6 +92,7 @@ type Store interface {
 
 // A ReadTx reads the records of one partition.
 type ReadTx interface {
+	PartitionReader
 	ScopeReader
 	DocumentReader
 	FactReader
@@ -180,9 +187,9 @@ type SystemWriteTx interface {
 	// observations, its entities, and the work that its records were waiting
 	// for. It returns [ErrNotFound] when the store holds no such partition.
 	//
-	// A partition that is written while this runs is written again: mnemonic
-	// creates a partition when it first writes into it, so an application
-	// removes one that nothing is ingesting into.
+	// An application removes a partition that nothing writes to. A write that
+	// this removal passed fails, because mnemonic writes no partition record
+	// on its own.
 	DeletePartition(ctx context.Context, p Partition) error
 
 	// CleanupEmbeddings removes every embedding of every partition whose

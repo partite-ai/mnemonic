@@ -26,23 +26,15 @@ type (
 // extraction takes from them.
 //
 // Mnemonic does not interpret tags. It matches them and passes them to policy.
-// A tag key also declares a [Scope] when a scope names it.
+// A tag key also declares a [Scope] when a scope names it, and a [Scope] adds
+// its own tag to every record it produces.
+//
+// No key is reserved. Mnemonic writes no tag of its own, so every tag on a
+// record is one an application chose, either on the document or on a scope.
 type Tag struct {
 	Key   string
 	Value string
 }
-
-// SystemTagPrefix marks a tag key that belongs to mnemonic. An application must not
-// write a tag with this prefix, so the tags mnemonic adds never collide with
-// the tags an application chose.
-const SystemTagPrefix = "$$"
-
-// ScopeTagKey is the key of the tag that every scope applies to the records it
-// produces. The global scope applies the value [ScopeGlobal].
-const (
-	ScopeTagKey = SystemTagPrefix + "scope"
-	ScopeGlobal = "global"
-)
 
 // A ConsolidationGroup is the facts and observations of one scope that hold
 // one scope tag and one class. An observation holds one of each, so a pass

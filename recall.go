@@ -36,10 +36,10 @@ type RecallQuery struct {
 	// Tags widen the result: a record matches when it carries any one of them.
 	// An empty Tags matches every record of the partition.
 	//
-	// The tag of a scope is matched here like any other tag. A fact of the
-	// global scope that came from a document tagged user:bob carries user:bob,
-	// and a recall of that tag returns it. [RecallQuery.ScopeTags] is what
-	// narrows to the records a scope produced.
+	// The tag of a scope is matched here like any other tag. A fact of an
+	// unsliced scope that came from a document tagged user:bob carries
+	// user:bob, and a recall of that tag returns it. [RecallQuery.ScopeTags] is
+	// what narrows to the records a scope produced.
 	Tags []Tag
 
 	// ScopeTags narrows the facts and the observations to the ones that a scope
@@ -281,8 +281,13 @@ func (e *Engine) Recall(ctx context.Context, p Partition, q RecallQuery, opts ..
 	trace.Add(ctx, "budget", q.Budget)
 
 	// The query becomes a vector before the transaction opens, because the
-	// call leaves the process and a transaction holds a store connection.
-	asked := e.recall.Embed(ctx, q.Query)
+	// call leaves the process and a transaction holds a store connection. The
+	// embedder is the active one of this partition.
+	set, err := e.embedderSet(ctx, store.Partition(p))
+	if err != nil {
+		return out, err
+	}
+	asked := e.recall.Embed(ctx, set.Active, q.Query)
 	out.Took.Embed, out.EmbedError = asked.Took, asked.Err
 
 	// The searches, the packing and the rows of what the packing kept read one

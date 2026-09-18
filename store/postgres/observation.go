@@ -22,7 +22,7 @@ const archiveCap = 50
 // createObservation writes a new observation, links it to its facts, and puts
 // it in the index that the search over words reads.
 func (c *conn) createObservation(ctx context.Context, o store.ObservationCreate) (store.ObservationID, error) {
-	pid, err := c.ensurePartition(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return 0, err
 	}

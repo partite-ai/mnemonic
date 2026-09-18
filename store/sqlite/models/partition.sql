@@ -10,9 +10,12 @@ SELECT * FROM partitions WHERE id = :partition_id;
 -- name: SelectPartitionByKey
 SELECT id FROM partitions WHERE key = :key;
 
--- name: UpsertPartition
+-- name: InsertPartition
+-- Writes a partition. It returns no row when the store already holds that key,
+-- which is how a create reports that it wrote nothing. A partition is written
+-- with no scope: the application declares each one it wants.
 INSERT INTO partitions (key) VALUES (:key)
-ON CONFLICT (key) DO UPDATE SET key = excluded.key
+ON CONFLICT (key) DO NOTHING
 RETURNING id;
 
 -- name: ListPartitions

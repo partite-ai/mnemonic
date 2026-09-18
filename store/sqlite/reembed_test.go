@@ -53,6 +53,7 @@ func engineWith(t *testing.T, s *Store, active, pending embedding.Embedder) *mne
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	return e
 }
 
@@ -64,6 +65,7 @@ func ingested(t *testing.T, s *Store, e *mnemonic.Engine, text string, into ...m
 	if len(into) > 0 {
 		p = into[0]
 	}
+	prepareIn(t, e, p)
 	if _, err := e.Ingest(t.Context(), p, mnemonic.DocumentInput{},
 		strings.NewReader(text)); err != nil {
 		t.Fatalf("Ingest() = %v", err)
@@ -130,6 +132,7 @@ func TestReembedWritesTheNewFormatForEveryRecordThatLacksIt(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	got, err := e.Reembed(t.Context(), namedEmbedder{"new", 4})
 	if err != nil {
 		t.Fatalf("Reembed() = %v", err)
@@ -169,6 +172,7 @@ func TestReembedLeavesARefusedRecordAndGoesOn(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	got, err := e.Reembed(t.Context(), refusingEmbedder{namedEmbedder{"new", 4}, "too long."})
 	if err != nil {
 		t.Fatalf("Reembed() = %v", err)
@@ -219,6 +223,7 @@ func TestReembedWritesTheFormatForARecordThatHoldsNoVector(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
+	prepare(t, first)
 	if _, err := first.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to San Francisco in March.")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
@@ -239,6 +244,7 @@ func TestReembedWritesTheFormatForARecordThatHoldsNoVector(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	got, err := e.Reembed(t.Context(), namedEmbedder{"new", 4})
 	if err != nil {
 		t.Fatalf("Reembed() = %v", err)
@@ -265,7 +271,8 @@ func TestCleanupEmbeddingsRemovesTheFormatsNoEmbedderProduces(t *testing.T) {
 	// The build-out writes both formats.
 	building := engineWith(t, s, namedEmbedder{"old", 3}, namedEmbedder{"new", 4})
 	ingested(t, s, building, "Bob moved to San Francisco in March.")
-	if err := building.CleanupEmbeddings(t.Context()); err != nil {
+	keepBoth := []embedding.Format{{Model: "old", Dimensions: 3}, {Model: "new", Dimensions: 4}}
+	if err := building.CleanupEmbeddings(t.Context(), keepBoth); err != nil {
 		t.Fatalf("CleanupEmbeddings() = %v", err)
 	}
 	if got := count(t, s, `SELECT count(*) FROM embeddings`); got != 2 {
@@ -276,7 +283,7 @@ func TestCleanupEmbeddingsRemovesTheFormatsNoEmbedderProduces(t *testing.T) {
 	// The swap makes the new format the active one, and nothing produces the
 	// old one.
 	e := engineWith(t, s, namedEmbedder{"new", 4}, nil)
-	if err := e.CleanupEmbeddings(t.Context()); err != nil {
+	if err := e.CleanupEmbeddings(t.Context(), []embedding.Format{{Model: "new", Dimensions: 4}}); err != nil {
 		t.Fatalf("CleanupEmbeddings() = %v", err)
 	}
 	if got := count(t, s, `SELECT count(*) FROM embeddings WHERE model = 'old'`); got != 0 {
@@ -406,7 +413,7 @@ func TestReembedWritesNoVectorOfTextARecordNoLongerHolds(t *testing.T) {
 			if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 				var err error
 				id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-					Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+					Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 					Topic: "Bob", Text: "Bob lives in Lisbon.", Facts: facts, Tokens: 5,
 					Embeddings: []store.Embedding{{Format: old, Vector: []float32{1, 2, 3}}},
 				})
@@ -442,6 +449,7 @@ func TestReembedWritesNoVectorOfTextARecordNoLongerHolds(t *testing.T) {
 				t.Fatalf("New() = %v", err)
 			}
 			t.Cleanup(func() { e.Close(false) })
+			prepare(t, e)
 			got, err := e.Reembed(t.Context(), em)
 			if err != nil {
 				t.Fatalf("Reembed() = %v", err)

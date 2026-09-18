@@ -20,34 +20,56 @@ CREATE TABLE partitions (
     key TEXT NOT NULL UNIQUE
 );
 
--- A scope is one pass over the content: what it reads, what it is told to take
--- from what it reads, and the vocabulary it puts on what it writes.
+-- A scope is one pass over the content: what it selects, what it is told to take
+-- from what it selects, and the vocabulary it puts on what it writes.
 --
--- key is the machine value that selects the chunks of the pass. name and
--- description are what an application shows in a list of scopes and what that
--- list searches; mnemonic reads neither. labels is the controlled vocabulary as
--- JSON, because mnemonic writes it and reads it whole and no query selects
--- inside it.
+-- kind is 0 for a sliced scope and 1 for an unsliced one. A sliced scope selects
+-- a document that holds a tag with key, and that document is processed one time
+-- for each value of the key. An unsliced scope selects a document that holds a
+-- tag that starts with match_prefix, read as the key of the tag, a colon and the
+-- value, and that document is processed one time. An empty match_prefix selects
+-- every document.
 --
--- enabled is 1 for a scope that extraction and consolidation read, and 0 for
--- one they leave alone. A scope that is not enabled gets no work from an ingest,
--- a planner plans none of the work it already holds, and that work stays where
--- it is until the scope is enabled again.
+-- key and value are the tag that the scope applies to the records it produces.
+-- value is empty for a sliced scope, which takes the value of each pass from
+-- the document, so the unique index gives a partition one sliced scope for each
+-- key and lets two unsliced scopes share a key with different values.
+--
+-- name and description are what an application shows in a list of scopes and
+-- what that list searches; mnemonic reads neither. labels is the controlled
+-- vocabulary as JSON, because mnemonic writes it and reads it whole and no query
+-- selects inside it.
+--
+-- extraction_enabled and consolidation_enabled are 1 for a layer that reads this
+-- scope and 0 for one that leaves it alone. A layer that is off gets no new
+-- work, a planner plans none of the work the scope already holds for it, and
+-- that work stays where it is until the layer is on again.
+--
+-- extraction_model and consolidation_model are the model ids that mnemonic gives
+-- the model provider for the work of each layer. Both are empty for a scope that
+-- names none. Two scopes share one extraction call when they share the model id
+-- as well as the instructions and the vocabulary.
 CREATE TABLE scopes (
     id                         INTEGER PRIMARY KEY AUTOINCREMENT,
     partition_id               INTEGER NOT NULL REFERENCES partitions (id) ON DELETE CASCADE,
+    kind                       INTEGER NOT NULL DEFAULT 0,
     key                        TEXT NOT NULL,
+    value                      TEXT NOT NULL DEFAULT '',
+    match_prefix               TEXT NOT NULL DEFAULT '',
     extraction_instructions    TEXT NOT NULL DEFAULT '',
     consolidation_instructions TEXT NOT NULL DEFAULT '',
+    extraction_model           TEXT NOT NULL DEFAULT '',
+    consolidation_model        TEXT NOT NULL DEFAULT '',
     ingest_watermark           INTEGER NOT NULL DEFAULT 0,
     backfill_position          INTEGER NOT NULL DEFAULT 0,
     labels                     TEXT NOT NULL DEFAULT '',
     name                       TEXT NOT NULL DEFAULT '',
     description                TEXT NOT NULL DEFAULT '',
-    enabled                    INTEGER NOT NULL DEFAULT 1,
+    extraction_enabled         INTEGER NOT NULL DEFAULT 1,
+    consolidation_enabled      INTEGER NOT NULL DEFAULT 1,
     created_at                 TEXT NOT NULL DEFAULT '0001-01-01 00:00:00+00:00',
     updated_at                 TEXT NOT NULL DEFAULT '0001-01-01 00:00:00+00:00',
-    UNIQUE (partition_id, key)
+    UNIQUE (partition_id, key, value)
 );
 
 -- The search over a list of scopes. It holds the name and the description and

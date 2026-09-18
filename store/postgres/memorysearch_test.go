@@ -20,13 +20,13 @@ func claims(t *testing.T, s *Store) map[string]store.RecordRef {
 				Text:   "Bob mentioned Lisbon once in passing while talking about the weather",
 				Class:  store.ClassWorld,
 				Origin: store.OriginInferred,
-				Tags:   []store.Tag{globalTag},
+				Tags:   []store.Tag{allTag},
 			},
 			{
 				Text:   "The build pipeline runs on Kubernetes",
 				Class:  store.ClassWorld,
 				Origin: store.OriginInferred,
-				Tags:   []store.Tag{globalTag},
+				Tags:   []store.Tag{allTag},
 			},
 		})
 		if err != nil {
@@ -37,7 +37,7 @@ func claims(t *testing.T, s *Store) map[string]store.RecordRef {
 
 		id, err := tx.CreateObservation(ctx, store.ObservationCreate{
 			Scope:    pass.Scope,
-			ScopeTag: globalTag,
+			ScopeTag: allTag,
 			Class:    store.ClassWorld,
 			Text:     "Bob lives in Lisbon",
 			Facts:    []store.FactID{ids[0]},
@@ -162,16 +162,16 @@ func TestASeedEntityIsReadInTheEntitiesColumnAlone(t *testing.T) {
 		ids, err := putFacts(ctx, tx, chunk, pass.Scope, []store.FactInput{
 			{
 				Text: "Bob moved to Lisbon", Class: store.ClassWorld,
-				Origin: store.OriginInferred, Tags: []store.Tag{globalTag},
+				Origin: store.OriginInferred, Tags: []store.Tag{allTag},
 				Entities: ents,
 			},
 			{
 				Text: "the " + token + " highway is closed", Class: store.ClassWorld,
-				Origin: store.OriginInferred, Tags: []store.Tag{globalTag},
+				Origin: store.OriginInferred, Tags: []store.Tag{allTag},
 			},
 			{
 				Text: "the weather there is mild", Class: store.ClassWorld,
-				Origin: store.OriginInferred, Tags: []store.Tag{globalTag},
+				Origin: store.OriginInferred, Tags: []store.Tag{allTag},
 				Entities: ents[1:],
 			},
 		})

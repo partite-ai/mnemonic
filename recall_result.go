@@ -92,6 +92,16 @@ type Memory struct {
 	// Tags are the tags of the record.
 	Tags []Tag
 
+	// Speaker is who produced the document of a chunk. It is nil for a document
+	// that names none, and for every other kind of record: a fact and an
+	// observation are distilled across content, so no one speaker produced
+	// them.
+	//
+	// A caller that reads a conversation back states who said each turn from
+	// it. A turn away from its speaker says less: "I made this bowl" states who
+	// made it only when the name is beside it.
+	Speaker *Speaker
+
 	// Facts are the facts under an observation, and it is empty for every
 	// other kind of record. An observation takes its entities and its period
 	// from them, and their count is the evidence under the claim.

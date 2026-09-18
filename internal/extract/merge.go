@@ -28,7 +28,7 @@ import (
 // Its conflicts return to their set when the job goes, and they wait there
 // until the scope is enabled again.
 func (e *Engine) MergeFacts(ctx context.Context, p store.Partition, boundary Boundary) (Written, error) {
-	if e.cfg.Model == nil {
+	if e.cfg.Models == nil {
 		return Written{}, ErrNoModel
 	}
 	if len(boundary.Conflicts) == 0 {
@@ -57,16 +57,18 @@ func (e *Engine) MergeFacts(ctx context.Context, p store.Partition, boundary Bou
 	}
 
 	var facts []store.Fact
+	var asked string
 	off := false
 	err := e.cfg.Store.Read(ctx, p, func(ctx context.Context, tx store.ReadTx) error {
 		held, err := tx.Scope(ctx, boundary.Scope)
+		asked = held.ExtractionModel
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			// The scope was removed while the work waited, and its facts
 			// hold no scope, so no fact below is compared.
 		case err != nil:
 			return err
-		case !held.Enabled:
+		case !held.ExtractionEnabled:
 			off = true
 			return nil
 		}
@@ -88,6 +90,14 @@ func (e *Engine) MergeFacts(ctx context.Context, p store.Partition, boundary Bou
 		return Written{Write: writeNothing}, nil
 	}
 	run.Facts = len(facts)
+
+	// A merge compares the facts of one scope, so it runs on the model that
+	// scope asked for.
+	m, err := e.modelFor(ctx, p, asked)
+	if err != nil {
+		return out, err
+	}
+	e = e.withModel(m)
 
 	found, used, err := e.sendGroupMergeRequest(ctx, facts)
 	run.Calls++

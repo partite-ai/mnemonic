@@ -110,11 +110,11 @@ func TestAWrittenFactLandsInEveryScopeItsTagsName(t *testing.T) {
 		t.Fatalf("WriteFact() = %v", err)
 	}
 
-	// One row for each value of each scope key, and one for the global scope.
+	// One row for each value of each scope key, and one for the unsliced scope.
 	held := factsIn(t, s)
 	if len(held) != 4 {
 		t.Fatalf("WriteFact() wrote %d facts, want one for each of user:bob, "+
-			"team:engineering, team:ui and the global scope", len(held))
+			"team:engineering, team:ui and the unsliced scope", len(held))
 	}
 	for _, f := range held {
 		if f.Origin != store.OriginStated {
@@ -131,17 +131,17 @@ func TestAWrittenFactLandsInEveryScopeItsTagsName(t *testing.T) {
 		}
 	}
 
-	// The tag of each pass is on its row: the global row carries the scope tag,
-	// and the two team rows carry one team tag each. Every row keeps the tags
-	// that name no scope.
-	var global, single int
+	// The tag of each pass is on its row: the unsliced row carries the tag of
+	// its scope, and the two team rows carry one team tag each. Every row keeps
+	// the tags that name no scope.
+	var unsliced, single int
 	teams := map[string]bool{}
 	for _, f := range held {
 		var team, center int
 		for _, tag := range f.Tags {
 			switch {
-			case tag.Key == store.ScopeTagKey:
-				global++
+			case tag.Key == allScopeKey:
+				unsliced++
 			case tag.Key == "team":
 				team++
 			case tag.Key == "cost-center":
@@ -160,8 +160,8 @@ func TestAWrittenFactLandsInEveryScopeItsTagsName(t *testing.T) {
 			t.Errorf("a fact carries %d cost-center tags, want the one it was given", center)
 		}
 	}
-	if global != 1 {
-		t.Errorf("%d facts carry the scope tag, want the one of the global scope", global)
+	if unsliced != 1 {
+		t.Errorf("%d facts carry the scope tag, want the one of the unsliced scope", unsliced)
 	}
 	if single != 2 || !teams["engineering"] || !teams["ui"] {
 		t.Errorf("%d facts carry one team tag, covering %v, want two covering both values",
@@ -187,11 +187,12 @@ func TestAWrittenFactIsRefusedWithoutTextOrClass(t *testing.T) {
 	}); err == nil {
 		t.Error("a fact of no class = nil, want an error")
 	}
+	// No tag key is reserved, so a key of any shape is written and matched.
 	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
 		Text: "something", Class: mnemonic.ClassWorld,
-		Tags: []mnemonic.Tag{{Key: "$$scope", Value: "global"}},
-	}); err == nil {
-		t.Error("a fact of a reserved tag = nil, want an error")
+		Tags: []mnemonic.Tag{{Key: "$$scope", Value: "all"}},
+	}); err != nil {
+		t.Errorf("a fact of the tag key %q = %v, want it written", "$$scope", err)
 	}
 }
 
@@ -252,14 +253,14 @@ func TestAListOfFactsPagesFiltersAndSearches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	var global store.ScopeID
+	var scope store.ScopeID
 	if held, err := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{}); err != nil {
 		t.Fatalf("Scopes() = %v", err)
 	} else {
-		global = store.ScopeID(held.Records[0].ID)
+		scope = store.ScopeID(held.Records[0].ID)
 	}
-	inferred := factOfChunk(t, s, doc, global, "Bob works on localization")
-	merged := factOfChunk(t, s, doc, global, "Bob works on something")
+	inferred := factOfChunk(t, s, doc, scope, "Bob works on localization")
+	merged := factOfChunk(t, s, doc, scope, "Bob works on something")
 	markMerged(t, s, merged, inferred)
 
 	// Every fact of the partition, whatever state it is in.

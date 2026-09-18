@@ -91,7 +91,7 @@ func memories(set store.RecordSet) map[store.RecordRef]Memory {
 		out[ref] = Memory{
 			Ref: refOf(ref), Text: c.Text, At: c.Time, Tokens: c.Tokens,
 			Tags: tagsOf(c.Tags), Document: DocumentID(c.Document),
-			Index: c.Index, Sequence: c.Sequence,
+			Index: c.Index, Sequence: c.Sequence, Speaker: speakerOf(c.Speaker),
 		}
 	}
 	for _, f := range set.Facts {
@@ -154,4 +154,12 @@ func tagsOf(in []store.Tag) []Tag {
 		out[i] = Tag{Key: t.Key, Value: t.Value}
 	}
 	return out
+}
+
+// speakerOf turns the speaker a store holds into what a caller reads.
+func speakerOf(s *store.Speaker) *Speaker {
+	if s == nil {
+		return nil
+	}
+	return &Speaker{Name: s.Name, Role: SpeakerRole(s.Role)}
 }

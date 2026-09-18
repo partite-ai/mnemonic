@@ -12,14 +12,22 @@ const (
 	user    store.ScopeID = 1
 	project store.ScopeID = 2
 	team    store.ScopeID = 3
-	global  store.ScopeID = 4
+	all     store.ScopeID = 4
 )
+
+// unsliced returns an unsliced scope of one match prefix. It applies scope:all.
+func unsliced(match string) store.Scope {
+	return store.Scope{
+		ID: all, Kind: store.ScopeUnsliced,
+		Key: "scope", Value: "all", Match: match, ExtractionEnabled: true, ConsolidationEnabled: true,
+	}
+}
 
 func scopes() []store.Scope {
 	return []store.Scope{
-		{ID: user, Key: "user", Enabled: true},
-		{ID: project, Key: "project", Enabled: true},
-		{ID: team, Key: "team", Enabled: true},
+		{ID: user, Key: "user", ExtractionEnabled: true, ConsolidationEnabled: true},
+		{ID: project, Key: "project", ExtractionEnabled: true, ConsolidationEnabled: true},
+		{ID: team, Key: "team", ExtractionEnabled: true, ConsolidationEnabled: true},
 	}
 }
 
@@ -43,7 +51,7 @@ func example() []store.Tag {
 }
 
 func TestPassesFanOutOverTheValuesOfAKey(t *testing.T) {
-	got := New(scopes()).Passes(example())
+	got := New(scopes()).ExtractionPasses(example())
 	want := []store.ScopePass{
 		{Scope: user, Value: "bob"},
 		{Scope: project, Value: "localization"},
@@ -56,38 +64,43 @@ func TestPassesFanOutOverTheValuesOfAKey(t *testing.T) {
 }
 
 func TestKeysThatDeclareNoScopeCauseNoPass(t *testing.T) {
-	for _, p := range New(scopes()).Passes(example()) {
+	for _, p := range New(scopes()).ExtractionPasses(example()) {
 		if p.Scope != user && p.Scope != project && p.Scope != team {
 			t.Errorf("Passes() returned a pass for scope %d", p.Scope)
 		}
 	}
 }
 
-func TestGlobalScopeTakesEveryDocument(t *testing.T) {
-	all := append(scopes(), store.Scope{ID: global, Key: store.ScopeTagKey, Enabled: true})
+func TestAnUnslicedScopeWithNoMatchTakesEveryDocument(t *testing.T) {
+	every := append(scopes(), unsliced(""))
 
 	// A document that carries no tag of any declared scope still gets the
-	// global pass, and only that one.
-	got := New(all).Passes(tags("manager", "jim"))
-	want := []store.ScopePass{{Scope: global, Value: store.ScopeGlobal}}
+	// unsliced pass, and only that one.
+	got := New(every).ExtractionPasses(tags("manager", "jim"))
+	want := []store.ScopePass{{Scope: all, Value: "all"}}
 	if !slices.Equal(got, want) {
 		t.Errorf("Passes() = %v, want %v", got, want)
 	}
 
+	// A document that carries no tag at all gets it as well.
+	if got := New(every).ExtractionPasses(nil); !slices.Equal(got, want) {
+		t.Errorf("Passes() of a document with no tag = %v, want %v", got, want)
+	}
+
 	// It sits beside the passes the tags select.
-	if got, want := len(New(all).Passes(example())), 5; got != want {
+	if got, want := len(New(every).ExtractionPasses(example())), 5; got != want {
 		t.Errorf("Passes() = %d passes, want %d", got, want)
 	}
 }
 
 func TestNoScopesGiveNoPasses(t *testing.T) {
-	if got := New(nil).Passes(example()); len(got) != 0 {
+	if got := New(nil).ExtractionPasses(example()); len(got) != 0 {
 		t.Errorf("Passes() = %v, want none", got)
 	}
 }
 
 func TestARepeatedTagGivesOnePass(t *testing.T) {
-	got := New(scopes()).Passes(tags("team", "ui", "team", "ui"))
+	got := New(scopes()).ExtractionPasses(tags("team", "ui", "team", "ui"))
 	want := []store.ScopePass{{Scope: team, Value: "ui"}}
 	if !slices.Equal(got, want) {
 		t.Errorf("Passes() = %v, want %v", got, want)
@@ -96,14 +109,14 @@ func TestARepeatedTagGivesOnePass(t *testing.T) {
 
 func TestPassesDoNotDependOnTheOrderOfTheInput(t *testing.T) {
 	shuffled := []store.Scope{
-		{ID: team, Key: "team", Enabled: true},
-		{ID: user, Key: "user", Enabled: true},
-		{ID: project, Key: "project", Enabled: true},
+		{ID: team, Key: "team", ExtractionEnabled: true, ConsolidationEnabled: true},
+		{ID: user, Key: "user", ExtractionEnabled: true, ConsolidationEnabled: true},
+		{ID: project, Key: "project", ExtractionEnabled: true, ConsolidationEnabled: true},
 	}
 	reversed := slices.Clone(example())
 	slices.Reverse(reversed)
 
-	if a, b := New(scopes()).Passes(example()), New(shuffled).Passes(reversed); !slices.Equal(a, b) {
+	if a, b := New(scopes()).ExtractionPasses(example()), New(shuffled).ExtractionPasses(reversed); !slices.Equal(a, b) {
 		t.Errorf("Passes() = %v and %v, want the same order", a, b)
 	}
 }
@@ -142,16 +155,52 @@ func TestTagsDropTheOtherValuesOfTheirOwnKey(t *testing.T) {
 	}
 }
 
-func TestGlobalTagsCarryTheScopeTag(t *testing.T) {
-	all := append(scopes(), store.Scope{ID: global, Key: store.ScopeTagKey, Enabled: true})
-	got := New(all).Tags(example(), store.ScopePass{Scope: global, Value: store.ScopeGlobal})
+func TestAnUnslicedPassCarriesTheScopeTagAndDropsNothing(t *testing.T) {
+	every := append(scopes(), unsliced(""))
+	got := New(every).Tags(example(), store.ScopePass{Scope: all, Value: "all"})
 
-	want := store.Tag{Key: store.ScopeTagKey, Value: store.ScopeGlobal}
+	want := store.Tag{Key: "scope", Value: "all"}
 	if !slices.Contains(got, want) {
 		t.Errorf("Tags() = %v, want %v added", got, want)
 	}
 	if len(got) != len(example())+1 {
 		t.Errorf("Tags() = %d tags, want the six source tags and the scope tag", len(got))
+	}
+	// An unsliced scope slices nothing, so both values of team stay.
+	for _, keep := range []store.Tag{{Key: "team", Value: "engineering"}, {Key: "team", Value: "ui"}} {
+		if !slices.Contains(got, keep) {
+			t.Errorf("Tags() = %v, want %v kept", got, keep)
+		}
+	}
+}
+
+// A match prefix selects a document by its tags, and it is compared with the
+// key of a tag, a colon and the value, so one prefix covers all the content, a
+// whole key, or one pair.
+func TestAMatchPrefixSelectsByTag(t *testing.T) {
+	cases := []struct {
+		match string
+		tags  []store.Tag
+		want  bool
+	}{
+		{"", tags("manager", "jim"), true},
+		{"", nil, true},
+		{"team:", example(), true},
+		{"team:", tags("user", "bob"), false},
+		{"team:", nil, false},
+		{"team:eng", example(), true},
+		{"team:engineering", example(), true},
+		{"team:engineers", example(), false},
+		{"team", tags("teamwork", "friday"), true},
+		{"user:bob", example(), true},
+		{"user:bobby", example(), false},
+	}
+	for _, c := range cases {
+		got := New([]store.Scope{unsliced(c.match)}).ExtractionPasses(c.tags)
+		if selected := len(got) == 1; selected != c.want {
+			t.Errorf("a match prefix of %q over %v selected %v, want %v",
+				c.match, c.tags, selected, c.want)
+		}
 	}
 }
 

@@ -7,17 +7,31 @@ import (
 )
 
 // A Partition is a hard logical boundary in a store, and the unit of
-// multi-tenancy. No operation crosses one. Mnemonic creates a partition when it
-// first ingests into it, so an application declares none in advance.
+// multi-tenancy. No operation crosses one. The application creates a partition
+// before it ingests into that partition, and mnemonic creates none on its own.
 type Partition string
+
+// A PartitionReader reads the partition of a transaction.
+type PartitionReader interface {
+	// PartitionExists reports whether the store holds the partition of this
+	// transaction. It creates nothing.
+	//
+	// A write into a partition the store does not hold fails, so mnemonic reads
+	// this where a write would otherwise report the state of an empty partition
+	// rather than a partition that is absent.
+	PartitionExists(ctx context.Context) (bool, error)
+}
 
 // A PartitionWriter creates partitions.
 type PartitionWriter interface {
-	// EnsurePartition creates the partition of this transaction and its global
-	// scope if they are absent, and does nothing if they are present. Mnemonic
-	// calls it on the ingest path. A read never calls it, so a mistaken query
-	// can never create a partition.
-	EnsurePartition(ctx context.Context) error
+	// CreatePartition writes the partition of this transaction. It writes no
+	// scope: a new partition holds none, and the application declares each one
+	// it wants.
+	//
+	// It returns [ErrPartitionExists] when the store already holds that
+	// partition, and it writes nothing in that case. No other call creates a
+	// partition, so a mistake in a partition key never writes one.
+	CreatePartition(ctx context.Context) error
 }
 
 // A PartitionSort is what a list of partitions is ordered by.

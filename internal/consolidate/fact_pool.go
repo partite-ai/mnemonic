@@ -63,7 +63,7 @@ func (e *Engine) newFactPool(p store.Partition, g store.ConsolidationGroup, wate
 //
 // The vector of each fact comes back with the fact, in the format the engine
 // compares, so nothing reads the vectors again. A fact that holds none in that
-// format, and every fact of an engine with no embedder, has an empty one.
+// format, and every fact of a partition with no embedder, has an empty one.
 //
 // A fact the pool holds and a wave left behind is still in it, so this reads
 // only what the waves consumed.
@@ -73,10 +73,14 @@ func (pool *factPool) fill(ctx context.Context) (int, error) {
 	if room <= 0 {
 		return len(pool.facts), nil
 	}
+	format, err := e.format(ctx, pool.partition)
+	if err != nil {
+		return 0, err
+	}
 	var more []store.UnconsolidatedFact
-	err := e.store.Read(ctx, pool.partition, func(ctx context.Context, tx store.ReadTx) error {
+	err = e.store.Read(ctx, pool.partition, func(ctx context.Context, tx store.ReadTx) error {
 		var err error
-		more, err = tx.UnconsolidatedFacts(ctx, pool.group, pool.after, pool.watermark, room, e.format())
+		more, err = tx.UnconsolidatedFacts(ctx, pool.group, pool.after, pool.watermark, room, format)
 		return err
 	})
 	if err != nil {

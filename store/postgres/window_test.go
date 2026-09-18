@@ -14,7 +14,7 @@ func turnChunks(t *testing.T, s *Store, speakers []string, texts []string) []sto
 	t.Helper()
 	var documents []store.DocumentID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
+		if err := tx.CreatePartition(ctx); err != nil {
 			return err
 		}
 		for i, text := range texts {
@@ -162,7 +162,7 @@ func TestSourceChunksBeforeReadADocumentThatNamesNoSpeaker(t *testing.T) {
 	s := open(t)
 	var documents []store.DocumentID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
+		if err := tx.CreatePartition(ctx); err != nil {
 			return err
 		}
 		for i, text := range []string{"the first session", "the second session"} {

@@ -23,11 +23,17 @@ func scopeFrom(r *models.Scope) (store.Scope, error) {
 		ID:                        store.ScopeID(r.ID),
 		Name:                      r.Name,
 		Description:               r.Description,
+		Kind:                      store.ScopeKind(r.Kind),
 		Key:                       r.Key,
+		Value:                     r.Value,
+		Match:                     r.MatchPrefix,
 		ExtractionInstructions:    r.ExtractionInstructions,
 		ConsolidationInstructions: r.ConsolidationInstructions,
+		ExtractionModel:           r.ExtractionModel,
+		ConsolidationModel:        r.ConsolidationModel,
 		Labels:                    r.Labels,
-		Enabled:                   r.Enabled,
+		ExtractionEnabled:         r.ExtractionEnabled,
+		ConsolidationEnabled:      r.ConsolidationEnabled,
 		IngestWatermark:           store.DocumentID(r.IngestWatermark),
 		BackfillPosition:          store.DocumentID(r.BackfillPosition),
 		CreatedAt:                 r.CreatedAt,
@@ -37,7 +43,7 @@ func scopeFrom(r *models.Scope) (store.Scope, error) {
 
 // createScope writes a scope of this partition.
 func (c *conn) createScope(ctx context.Context, s store.Scope) (store.ScopeID, error) {
-	pid, err := c.ensurePartition(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -51,20 +57,26 @@ func (c *conn) createScope(ctx context.Context, s store.Scope) (store.ScopeID, e
 	now := stamp(time.Now())
 	row, err := c.q.scope.InsertScope(ctx, &models.ScopeCreateParams{
 		PartitionID:               pid,
+		Kind:                      int64(s.Kind),
 		Key:                       s.Key,
+		Value:                     s.Value,
+		MatchPrefix:               s.Match,
 		Name:                      s.Name,
 		Description:               s.Description,
 		ExtractionInstructions:    s.ExtractionInstructions,
 		ConsolidationInstructions: s.ConsolidationInstructions,
+		ExtractionModel:           s.ExtractionModel,
+		ConsolidationModel:        s.ConsolidationModel,
 		Labels:                    s.Labels,
-		Enabled:                   true,
+		ExtractionEnabled:         true,
+		ConsolidationEnabled:      true,
 		IngestWatermark:           int64(latest),
 		CreatedAt:                 now,
 		UpdatedAt:                 now,
 	})
 	if err != nil {
 		// The only unique index this insert can break is the one over the tag
-		// key of a partition.
+		// key and the tag value of a partition.
 		if sqlite.ErrCode(err) == sqlite.ResultConstraintUnique {
 			return 0, store.ErrDuplicateScopeKey
 		}
@@ -74,8 +86,11 @@ func (c *conn) createScope(ctx context.Context, s store.Scope) (store.ScopeID, e
 }
 
 // updateScope writes the fields that an update sets, and leaves the rest as
-// they are. The key, the backfill and the times are absent from the parameters,
-// because the model holds them immutable.
+// they are. The kind, the key, the value, the backfill and the times are absent
+// from the parameters, because the model holds them immutable.
+//
+// A match prefix belongs to an unsliced scope, so an update that sets one on a
+// sliced scope is refused and writes nothing.
 func (c *conn) updateScope(ctx context.Context, id store.ScopeID, u store.ScopeUpdate) error {
 	pid, err := c.partitionID(ctx)
 	if err != nil {
@@ -83,6 +98,15 @@ func (c *conn) updateScope(ctx context.Context, id store.ScopeID, u store.ScopeU
 	}
 	if pid == 0 {
 		return store.ErrNotFound
+	}
+	if u.Match.IsSet() {
+		held, err := c.scope(ctx, id)
+		if err != nil {
+			return err
+		}
+		if held.Kind == store.ScopeSliced {
+			return fmt.Errorf("mnemonic: a match prefix on the sliced scope %d, which selects by its key", id)
+		}
 	}
 	if _, err := c.q.scope.UpdateScope(ctx, int64(id), pid, stamp(time.Now()), &u); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -312,7 +336,7 @@ func (c *conn) backfillScope(ctx context.Context, id store.ScopeID, after store.
 		return store.ErrNotFound
 	}
 	err = c.q.extraction.InsertBackfillPendingExtraction(ctx, int64(id), pid, int64(after),
-		store.ScopeTagKey, stamp(time.Now()))
+		int64(store.ScopeUnsliced), stamp(time.Now()))
 	if err != nil {
 		return fmt.Errorf("write the chunks that a backfill reads: %w", err)
 	}

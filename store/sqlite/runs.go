@@ -26,7 +26,7 @@ const (
 // recordConsolidation writes what one pass did and trims the runs of its scope
 // to the number this store keeps.
 func (c *conn) recordConsolidation(ctx context.Context, r store.ConsolidationRun) error {
-	pid, err := c.ensurePartition(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func (c *conn) recordConsolidation(ctx context.Context, r store.ConsolidationRun
 // recordExtraction writes what one unit of extraction work did and trims the
 // runs of its partition.
 func (c *conn) recordExtraction(ctx context.Context, r store.ExtractionRun) error {
-	pid, err := c.ensurePartition(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return err
 	}

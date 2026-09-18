@@ -16,7 +16,7 @@ import (
 // entity that the scope did not ask for.
 func (e *Engine) askFacts(ctx context.Context, req modelmessages.Request) ([]modelmessages.Fact, model.Usage, error) {
 	var a modelmessages.FactsAnswer
-	used, err := e.cfg.Model.Ask(ctx, modelmessages.FactsMessage(req), &a)
+	used, err := e.model.Ask(ctx, modelmessages.FactsMessage(req), &a)
 	if err != nil {
 		return nil, used, fmt.Errorf("read a chunk into facts: %w", err)
 	}
@@ -27,7 +27,7 @@ func (e *Engine) askFacts(ctx context.Context, req modelmessages.Request) ([]mod
 // returns what the call cost.
 func (e *Engine) askMerge(ctx context.Context, req modelmessages.MergeRequest) (modelmessages.MergeResponse, model.Usage, error) {
 	var a modelmessages.MergeAnswer
-	used, err := e.cfg.Model.Ask(ctx, modelmessages.MergeMessage(req), &a)
+	used, err := e.model.Ask(ctx, modelmessages.MergeMessage(req), &a)
 	if err != nil {
 		return modelmessages.MergeResponse{}, used, fmt.Errorf("decide between the facts of a window: %w", err)
 	}

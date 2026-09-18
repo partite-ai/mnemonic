@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -171,5 +172,58 @@ func TestAWindowHoldsItsStartAndStopsShortOfItsEnd(t *testing.T) {
 	}
 	if got := recalledIn(t, e, mnemonic.TimeWindow{Before: thisWeek}); holdsText(got, said) {
 		t.Errorf("a window up to the moment it was said returned %v, want it left out", got)
+	}
+}
+
+// TestARecalledTurnStatesWhoSaidIt reads a conversation back and checks that
+// each turn comes with the speaker of its document. An application that shows a
+// conversation, or puts it in a prompt, states who said each turn from this.
+func TestARecalledTurnStatesWhoSaidIt(t *testing.T) {
+	s := open(t)
+	e := engineWith(t, s, namedEmbedder{"model", 3}, nil)
+	p := mnemonic.Partition("tenant")
+	prepareIn(t, e, p)
+
+	said := []struct {
+		text    string
+		speaker *mnemonic.Speaker
+	}{
+		{"Where is my order?", &mnemonic.Speaker{Name: "Ada", Role: mnemonic.SpeakerExternal}},
+		{"It shipped on Tuesday.", &mnemonic.Speaker{Name: "support", Role: mnemonic.SpeakerAgent}},
+		{"A note with no speaker.", nil},
+	}
+	for i, turn := range said {
+		if _, err := e.Ingest(t.Context(), p, mnemonic.DocumentInput{
+			Conversation: "one",
+			Sequence:     int64(i + 1),
+			Speaker:      turn.speaker,
+		}, strings.NewReader(turn.text)); err != nil {
+			t.Fatalf("Ingest() = %v", err)
+		}
+	}
+
+	got, err := e.Recall(t.Context(), p, mnemonic.RecallQuery{Conversation: "one", Budget: 1000})
+	if err != nil {
+		t.Fatalf("Recall() = %v", err)
+	}
+	if len(got.Records) != len(said) {
+		t.Fatalf("%d turns, want %d", len(got.Records), len(said))
+	}
+	for i, record := range got.Records {
+		want := said[i].speaker
+		held := record.Record.Speaker
+		if want == nil {
+			if held != nil {
+				t.Errorf("turn %d has the speaker %+v, want none", i, held)
+			}
+			continue
+		}
+		if held == nil {
+			t.Errorf("turn %d has no speaker, want %+v", i, want)
+			continue
+		}
+		if held.Name != want.Name || held.Role != want.Role {
+			t.Errorf("turn %d was said by %+v, want %+v", i, held, want)
+		}
 	}
 }

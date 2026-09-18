@@ -13,8 +13,11 @@
 package consolidate
 
 import (
+	"context"
+	"fmt"
+
+	"github.com/partite-ai/mnemonic/internal/embed"
 	"github.com/partite-ai/mnemonic/internal/recall"
-	"github.com/partite-ai/mnemonic/provider/embedding"
 	"github.com/partite-ai/mnemonic/provider/model"
 	"github.com/partite-ai/mnemonic/store"
 )
@@ -26,16 +29,18 @@ import (
 type Engine struct {
 	store store.Store
 
-	// consolidator is the model that decides what a fact does to the
-	// observations it matched.
+	// models chooses the model that a pass runs on, from the model id that the
+	// scope of the pass holds. consolidator is that model, which withModel puts
+	// on the engine one pass runs with, so the calls of a pass need no second
+	// parameter. An engine built from a config holds no consolidator.
+	models       model.Provider
 	consolidator model.Model
 
-	// embedder writes the vector of an observation, and batchSize is how many
-	// texts go in one request to it. pending writes a vector beside it in the
-	// format an application is building out, and it is nil for an engine that
-	// builds none.
-	embedder  embedding.Embedder
-	pending   embedding.Embedder
+	// embedders states the embedders of one partition: the active one, which
+	// writes the vector of an observation, and a pending one, which writes a
+	// vector beside it in the format an application is building out. batchSize
+	// is how many texts go in one request.
+	embedders embed.Embedders
 	batchSize int
 
 	// recall finds the observations that a fact matches. It is where the rules
@@ -69,25 +74,52 @@ func (e *Engine) WithStore(s store.Store) *Engine {
 	return &held
 }
 
+// withModel returns an engine whose calls ask m and is otherwise this one.
+func (e *Engine) withModel(m model.Model) *Engine {
+	held := *e
+	held.consolidator = m
+	return &held
+}
+
+// modelFor returns the model that a pass over one scope runs on. It returns
+// [ErrNoModel] when the engine holds no provider.
+func (e *Engine) modelFor(ctx context.Context, p store.Partition, id string) (model.Model, error) {
+	if e.models == nil {
+		return nil, ErrNoModel
+	}
+	m, err := e.models.Model(ctx, model.Selection{
+		Partition: string(p), UsageType: model.UsageTypeConsolidation, Model: id,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("choose the model that a consolidation pass runs on: %w", err)
+	}
+	if m == nil {
+		return nil, ErrNoModel
+	}
+	return m, nil
+}
+
 // A Config is what consolidation reads and writes with.
 type Config struct {
 	// Store holds the facts that a pass reads and takes the observations it
 	// writes.
 	Store store.Store
 
-	// Model answers every call a pass makes. A zero Model runs no pass.
-	Model model.Model
+	// Models chooses the model that a pass runs on, from the model id that the
+	// scope of the pass holds. A zero Models runs no pass.
+	Models model.Provider
 
-	// Embedder writes the vector of an observation, and EmbedBatch is how many
-	// texts go in one request to it. Pending writes a vector beside it in a
-	// second format, and it is zero for an engine that writes one format.
+	// Embedders states the embedders of one partition: the active one, which
+	// writes the vector of an observation, and a pending one, which writes a
+	// vector beside it in a second format. EmbedBatch is how many texts go in
+	// one request. A zero Embedders writes observations with no embedding, and
+	// so does a partition whose set holds no embedder.
 	//
 	// The texts of a wave are all in hand when they are embedded, so they go
 	// to the embedder together, in as few requests as EmbedBatch allows,
 	// rather than through the batcher of an engine, which is for the work that
 	// asks for one text at a time.
-	Embedder   embedding.Embedder
-	Pending    embedding.Embedder
+	Embedders  embed.Embedders
 	EmbedBatch int
 
 	// Recall finds the observations that a fact matches. A zero Recall runs no
@@ -108,9 +140,8 @@ type Config struct {
 func New(cfg Config) *Engine {
 	return &Engine{
 		store:         cfg.Store,
-		consolidator:  cfg.Model,
-		embedder:      cfg.Embedder,
-		pending:       cfg.Pending,
+		models:        cfg.Models,
+		embedders:     cfg.Embedders,
 		batchSize:     cfg.EmbedBatch,
 		recall:        cfg.Recall,
 		batchFacts:    cfg.BatchFacts,
@@ -132,13 +163,22 @@ func (e *Engine) callWidth() int {
 	return max(e.waveWidth, 1)
 }
 
-// format is the embedding format that this engine compares facts and
-// observations in. An engine with no embedder compares none, and its zero
-// format reads no vector.
-func (e *Engine) format() store.EmbeddingFormat {
-	if e.embedder == nil {
-		return store.EmbeddingFormat{}
+// format is the embedding format that this engine compares the facts and the
+// observations of one partition in. A partition with no embedder compares none,
+// and its zero format reads no vector.
+func (e *Engine) format(ctx context.Context, p store.Partition) (store.EmbeddingFormat, error) {
+	set, err := e.embedderSet(ctx, p)
+	if err != nil {
+		return store.EmbeddingFormat{}, err
 	}
-	held := e.embedder.Format()
-	return store.EmbeddingFormat{Model: held.Model, Dimensions: held.Dimensions}
+	return set.Format(), nil
+}
+
+// embedderSet returns the embedders of one partition, and a zero set for an
+// engine that embeds nothing.
+func (e *Engine) embedderSet(ctx context.Context, p store.Partition) (embed.Set, error) {
+	if e.embedders == nil {
+		return embed.Set{}, nil
+	}
+	return e.embedders(ctx, p)
 }

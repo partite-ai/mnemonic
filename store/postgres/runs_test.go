@@ -18,7 +18,7 @@ func TestAPassRecordsWhatItDid(t *testing.T) {
 		{Text: "Bob works at Figma", Class: "world"},
 	})
 	c := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
@@ -68,7 +68,7 @@ func TestAPassThatStoppedRecordsWhyItStopped(t *testing.T) {
 	c := &fakeModel{answer: func(*ask) (any, error) {
 		return nil, errors.New("the model is down")
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 	got, err := e.Consolidate(t.Context(), "tenant")
 	// The pass records the reason and the call reports it: a caller that reads
 	// the error alone would otherwise take a pass that did nothing for a pass
@@ -183,7 +183,7 @@ func TestAPassThatStoppedDoesNotHideWhatTheOthersDid(t *testing.T) {
 		t.Fatalf("CreateScope() = %v", err)
 	}
 	// The document carries the tag of that scope, so its facts land in the
-	// user scope and in the global scope, and each scope runs a pass.
+	// user scope and in the unsliced scope, and each scope runs a pass.
 	runExtraction(t, s, extracting(
 		factOut{Text: "Bob moved to Lisbon", Class: "world"},
 	), mnemonic.DocumentInput{
@@ -197,7 +197,7 @@ func TestAPassThatStoppedDoesNotHideWhatTheOthersDid(t *testing.T) {
 		}
 		return createEach(a)
 	}}
-	e2 := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e2 := consolidating(t, s, consolidatesWith(c))
 	got, err := e2.Consolidate(t.Context(), "tenant")
 	if !errors.Is(err, mnemonic.ErrPassFailed) {
 		t.Fatalf("Consolidate() = %v, want ErrPassFailed", err)

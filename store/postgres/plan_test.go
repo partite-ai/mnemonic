@@ -122,9 +122,9 @@ func TestAPlannedBatchHoldsItsChunksInTheOrderTheyWereSaid(t *testing.T) {
 	if held[0].subject != int64(first[0]) {
 		t.Errorf("the subject of the job is %d, want the first chunk %d", held[0].subject, first[0])
 	}
-	global := globalScope(t, e)
-	if !slices.Equal(payload.Scopes, []store.ScopeID{store.ScopeID(global.ID)}) {
-		t.Errorf("the batch reads the scopes %v, want the global scope %d", payload.Scopes, global.ID)
+	all := allScope(t, e)
+	if !slices.Equal(payload.Scopes, []store.ScopeID{store.ScopeID(all.ID)}) {
+		t.Errorf("the batch reads the scopes %v, want the unsliced scope %d", payload.Scopes, all.ID)
 	}
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction WHERE job_id IS NULL OR batch_key IS NOT NULL`); got != 0 {
 		t.Errorf("%d rows are free or still hold the key of a batch, want each held and no key left", got)
@@ -234,6 +234,17 @@ func TestScopesShareABatchWhereTheyHoldTheSameInstructionsAndVocabulary(t *testi
 		{"the same vocabulary but different instructions",
 			mnemonic.ScopeCreateInput{Labels: topic, ExtractionInstructions: "note the deadlines"},
 			mnemonic.ScopeCreateInput{Labels: topic}, 2},
+		// A call is one request to one model, so two scopes that ask for
+		// different models ask for different calls.
+		{"the same instructions but different models",
+			mnemonic.ScopeCreateInput{ExtractionModel: "fast"},
+			mnemonic.ScopeCreateInput{ExtractionModel: "careful"}, 2},
+		{"the same instructions and the same model",
+			mnemonic.ScopeCreateInput{ExtractionModel: "fast"},
+			mnemonic.ScopeCreateInput{ExtractionModel: "fast"}, 1},
+		{"one model id between them",
+			mnemonic.ScopeCreateInput{ExtractionModel: "fast"},
+			mnemonic.ScopeCreateInput{}, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := open(t)
@@ -245,7 +256,7 @@ func TestScopesShareABatchWhereTheyHoldTheSameInstructionsAndVocabulary(t *testi
 					t.Fatalf("CreateScope() = %v", err)
 				}
 			}
-			switchScope(t, e, globalScope(t, e).ID, false)
+			switchScope(t, e, allScope(t, e).ID, false)
 			ingestAt(t, e, s, mnemonic.DocumentInput{Tags: []mnemonic.Tag{
 				{Key: "user", Value: "bob"}, {Key: "team", Value: "eng"},
 			}}, "Bob ships the release.")
@@ -318,7 +329,7 @@ func TestAPlannedBatchWhoseKeyAJobHoldsIsHeldByThatJob(t *testing.T) {
 	s := open(t)
 	e, _, _ := batching(t, s, &reader{})
 	chunks := ingestAt(t, e, s, mnemonic.DocumentInput{}, "Bob moved to Lisbon.")
-	global := globalScope(t, e)
+	all := allScope(t, e)
 
 	var job int64
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
@@ -326,7 +337,7 @@ func TestAPlannedBatchWhoseKeyAJobHoldsIsHeldByThatJob(t *testing.T) {
 			INSERT INTO jobs (partition_id, type, subject_type, subject_id, run_after, created_at, unique_key)
 			SELECT id, 'extract', 'chunk', $1, $2, $3, 'extract:' || $4::bigint || ':' || $5::bigint FROM partitions
 			RETURNING id`,
-			int64(chunks[0]), stamp(time.Now()), stamp(time.Now()), int64(chunks[0]), int64(global.ID)) {
+			int64(chunks[0]), stamp(time.Now()), stamp(time.Now()), int64(chunks[0]), int64(all.ID)) {
 			if err != nil {
 				return err
 			}
@@ -355,7 +366,7 @@ func TestPlanningPutsTheConflictsOfOneConversationInOneMergeCall(t *testing.T) {
 	e, _, _ := batching(t, s, &reader{})
 	chat := ingestAt(t, e, s, mnemonic.DocumentInput{Conversation: "chat", Sequence: 1}, "Bob moved to Lisbon.")
 	other := ingestAt(t, e, s, mnemonic.DocumentInput{Conversation: "other", Sequence: 1}, "Jane moved to Porto.")
-	global := store.ScopeID(globalScope(t, e).ID)
+	all := store.ScopeID(allScope(t, e).ID)
 	for _, c := range []store.ChunkID{chat[0], other[0]} {
 		read(t, s, c)
 	}
@@ -363,7 +374,7 @@ func TestPlanningPutsTheConflictsOfOneConversationInOneMergeCall(t *testing.T) {
 	fact := func(text string) store.FactInput {
 		return store.FactInput{
 			Text: text, Class: store.ClassWorld, Origin: store.OriginInferred,
-			ObservedAt: time.Now(), Tags: []store.Tag{globalTag}, Tokens: 4,
+			ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4,
 		}
 	}
 	var facts []store.FactID
@@ -371,7 +382,7 @@ func TestPlanningPutsTheConflictsOfOneConversationInOneMergeCall(t *testing.T) {
 		var err error
 		in := []store.FactInput{fact("Bob moved"), fact("Bob lives in Lisbon"), fact("Jane moved")}
 		in[0].Chunk, in[1].Chunk, in[2].Chunk = chat[0], chat[0], other[0]
-		if facts, err = tx.PutFacts(ctx, global, in); err != nil {
+		if facts, err = tx.PutFacts(ctx, all, in); err != nil {
 			return err
 		}
 		return tx.WriteConflicts(ctx, []store.ExtractionConflict{
@@ -403,8 +414,8 @@ func TestPlanningPutsTheConflictsOfOneConversationInOneMergeCall(t *testing.T) {
 	}
 
 	want := []jobs.MergeFacts{
-		{Scope: global, Conflicts: []jobs.Conflict{{Fact: facts[0], Chunk: chat[0]}, {Fact: facts[1], Chunk: chat[0]}}},
-		{Scope: global, Conflicts: []jobs.Conflict{{Fact: facts[2], Chunk: other[0]}}},
+		{Scope: all, Conflicts: []jobs.Conflict{{Fact: facts[0], Chunk: chat[0]}, {Fact: facts[1], Chunk: chat[0]}}},
+		{Scope: all, Conflicts: []jobs.Conflict{{Fact: facts[2], Chunk: other[0]}}},
 	}
 	held := plannedJobs(t, s, store.JobMergeFacts)
 	if len(held) != len(want) {

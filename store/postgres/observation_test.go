@@ -10,13 +10,13 @@ import (
 	"github.com/partite-ai/mnemonic/store"
 )
 
-// globalTag is the tag that every record of the global scope carries.
-var globalTag = store.Tag{Key: store.ScopeTagKey, Value: store.ScopeGlobal}
+// allTag is the tag that every record of the unsliced scope carries.
+var allTag = store.Tag{Key: allScopeKey, Value: allScopeValue}
 
 // globalGroup is the group of a scope that the world facts of these tests and
 // the observations over them belong to.
 func globalGroup(scope store.ScopeID) store.ConsolidationGroup {
-	return store.ConsolidationGroup{Scope: scope, Tag: globalTag, Class: store.ClassWorld}
+	return store.ConsolidationGroup{Scope: scope, Tag: allTag, Class: store.ClassWorld}
 }
 
 // consolidated writes facts to consolidate and returns them with the scope that
@@ -37,7 +37,7 @@ func consolidated(t *testing.T, s *Store, texts ...string) ([]store.FactID, stor
 				Class:      store.ClassWorld,
 				Origin:     store.OriginInferred,
 				ObservedAt: time.Date(2024, 3, 15, 12, 0, 0, 0, time.UTC),
-				Tags:       []store.Tag{globalTag},
+				Tags:       []store.Tag{allTag},
 				Entities:   []store.EntityID{made[0]},
 				Tokens:     8,
 			}
@@ -61,7 +61,7 @@ func TestCreateObservationWritesEveryPartOfIt(t *testing.T) {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
 			Scope:    pass.Scope,
-			ScopeTag: globalTag,
+			ScopeTag: allTag,
 			Text:     "Bob moved to San Francisco in March 2015 and lives there.",
 			Class:    store.ClassWorld,
 			Facts:    facts,
@@ -91,8 +91,8 @@ func TestCreateObservationWritesEveryPartOfIt(t *testing.T) {
 	if o.Class != store.ClassWorld {
 		t.Errorf("class = %q, want world", o.Class)
 	}
-	if o.Scope != pass.Scope || o.ScopeTag != globalTag {
-		t.Errorf("scope = %d tag = %v, want %d and %v", o.Scope, o.ScopeTag, pass.Scope, globalTag)
+	if o.Scope != pass.Scope || o.ScopeTag != allTag {
+		t.Errorf("scope = %d tag = %v, want %d and %v", o.Scope, o.ScopeTag, pass.Scope, allTag)
 	}
 	if !slices.Equal(o.Facts, facts) {
 		t.Errorf("facts = %v, want %v", o.Facts, facts)
@@ -116,7 +116,7 @@ func TestUpdateObservationArchivesWhatItReplaced(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Text: "Bob lives in San Francisco.", Facts: facts[:1],
 		})
 		return err
@@ -171,7 +171,7 @@ func TestTheHistoryOfAnObservationOutlivesTheObservation(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Text: "Bob lives in Denver.", Facts: facts,
 		})
 		if err != nil {
@@ -210,9 +210,9 @@ func TestTheHistoryOfAnObservationOutlivesTheObservation(t *testing.T) {
 	// The identity comes from an application, so a partition reads its own
 	// rows alone.
 	if err := s.Write(t.Context(), "other", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.EnsurePartition(ctx)
+		return tx.CreatePartition(ctx)
 	}); err != nil {
-		t.Fatalf("EnsurePartition() = %v", err)
+		t.Fatalf("CreatePartition() = %v", err)
 	}
 	if err := s.Read(t.Context(), "other", func(ctx context.Context, tx store.ReadTx) error {
 		var err error
@@ -234,7 +234,7 @@ func TestTheArchiveOfOneObservationStaysAtTheCap(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Text: "state 0", Facts: facts,
 		})
 		return err
@@ -277,7 +277,7 @@ func TestDeleteObservationArchivesItAndTakesItOutOfEveryRead(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Text: "Bob lives in San Francisco.", Facts: facts,
 		})
 		return err
@@ -336,7 +336,7 @@ func TestUnconsolidatedFactsHoldsTheFactsConsolidationHasNotRead(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("UnconsolidatedFacts() returned %d facts, want 2", len(got))
 	}
-	if len(got[0].Tags) == 0 || got[0].Tags[0] != globalTag {
+	if len(got[0].Tags) == 0 || got[0].Tags[0] != allTag {
 		t.Errorf("tags = %v, want the scope tag", got[0].Tags)
 	}
 
@@ -394,7 +394,7 @@ func TestRemovingAFactMarksItsObservationDirtyAndARebuildClearsIt(t *testing.T) 
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Text: "Bob lives in San Francisco and works at Figma.", Facts: facts,
 		})
 		return err
@@ -556,14 +556,14 @@ func TestTheHoldersOfFactsComeBackUnderEachFact(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		both, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "Bob", Text: "Bob lives in Lisbon.", Facts: facts[:2], Tokens: 4,
 		})
 		if err != nil {
 			return err
 		}
 		one, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "Lisbon", Text: "Bob moved to Lisbon.", Facts: facts[:1], Tokens: 4,
 		})
 		return err
@@ -604,7 +604,7 @@ func TestUnconsolidatedFactsHoldTheVectorOfTheFormatAsked(t *testing.T) {
 		in := func(text string, vectors ...store.Embedding) store.FactInput {
 			return store.FactInput{
 				Text: text, Class: store.ClassWorld, Origin: store.OriginInferred,
-				ObservedAt: time.Now(), Tags: []store.Tag{globalTag}, Tokens: 4,
+				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4,
 				Embeddings: vectors,
 			}
 		}

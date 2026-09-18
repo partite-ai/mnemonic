@@ -20,13 +20,24 @@ defines. It holds the partition key and nothing more today. The record exists so
 that a partition can carry fields later, and so that the scopes of a partition
 have an owner.
 
-Mnemonic creates the record when it first sees the partition key: an ingest into
-a partition that does not exist writes the partition record and then the
-document. The application declares no partition in advance.
+The application creates the partition, and it does so before it ingests into
+that partition. A create that names a partition the store already holds writes
+nothing and returns an error, so the application learns which call wrote the
+record. An ingest, a written fact and a new scope each need the partition, and
+each one fails when the store holds none.
+
+A new partition holds no scope. It takes documents and cuts them into chunks, so
+working memory and a recall over chunks work at once. It extracts nothing until
+the application declares a scope.
+
+Mnemonic creates no partition on its own. The other option is a create on the
+ingest path, where the first document of a partition writes the partition record
+as well. A mistake in a partition key then writes a tenant with one document in
+it, and an application gets no point at which to declare the scopes of a tenant
+before content arrives. An explicit create gives the application both.
 
 A read creates nothing. A recall against a partition that does not exist returns
-nothing and writes no record, so a partition never comes from a mistake in a
-query.
+nothing and writes no record.
 
 An application reads the partitions a store holds, and removes one with
 everything it holds: its scopes, its documents and the chunks they were cut
@@ -35,10 +46,9 @@ waiting for. That is how a tenant is forgotten. A partition belongs to no
 partition, so both operations sit beside the queue, and `queue.md` gives where
 that is.
 
-A removal takes what is there when it runs. Mnemonic creates a partition when
-it first writes into it, so a partition that something ingests into while the
-removal runs is written again, and an application removes one that nothing is
-writing to.
+A removal takes what is there when it runs, and an application removes a
+partition that nothing writes to. An ingest that the removal passed fails,
+because mnemonic writes no partition record on its own.
 
 ## Tag
 
@@ -51,39 +61,49 @@ with the records that carry them.
 
 A tag key gets a second role when a scope declares it.
 
-A tag key that starts with `$$` belongs to mnemonic. An application writes none,
-so a tag that mnemonic adds never collides with a tag that an application chose.
+No tag key is reserved. Mnemonic writes no tag of its own, so every tag on a
+record is one that an application chose, on the document or on a scope.
 
 ## Scope
 
-A **scope** is a configuration record in a partition. A scope declares one tag
-key. It also holds the instructions that control fact extraction and
-consolidation under that key.
+A **scope** is a configuration record in a partition. A scope selects content,
+it applies one tag to every record it produces, and it holds the instructions
+that control fact extraction and consolidation over that content.
 
 A scope holds:
 
 - an identity;
 - a name and a description, which a person reads and a list of scopes searches;
+- its kind, which is sliced or unsliced;
 - the tag key it declares, which it keeps for its whole life;
-- the instructions of each layer it controls;
+- its tag value and its match prefix, which an unsliced scope holds and a
+  sliced scope leaves empty;
+- the instructions of each layer it controls, and the model id of each layer;
 - its labels;
-- whether it is enabled;
+- whether each of its two layers is enabled;
 - the state of its backfill;
 - the time it was written, and the time its record last changed.
 
 Mnemonic reads neither the name nor the description. They are what an
-application shows. The key is the machine value: a chunk falls in the scope when
-it carries a tag with that key, and the facts and the observations of the scope
-carry that key in their tags, so a key that moved would strand them.
+application shows. The key is the machine value: the facts and the observations
+of the scope carry that key in their tags, so a key that moved would strand
+them.
 
-A chunk falls in a scope when the chunk carries a tag with the key of that
-scope. Mnemonic then processes the chunk one time for each value of that key.
-The global scope below is the one exception: it takes every chunk and reads no
-key.
+The kind of a scope states how it divides the content it selects. The two kinds
+select content in different ways and produce a different count of passes, and
+each kind holds the configuration that its way needs. A scope keeps its kind for
+its whole life, for the reason that it keeps its key.
+
+### A sliced scope
+
+A **sliced scope** declares one tag key and nothing else. It selects a document
+that holds a tag with that key, and mnemonic processes that document one time
+for each value of the key. Each pass applies the key of the scope and the value
+of that pass.
 
 Take a chunk with the tags `(user:bob, project:localization, team:engineering,
-team:ui, manager:jim, cost-center:foo)`, in a partition that declares the scopes
-User, Project and Team. The chunk gets four passes: `user:bob`,
+team:ui, manager:jim, cost-center:foo)`, in a partition that declares the sliced
+scopes User, Project and Team. The chunk gets four passes: `user:bob`,
 `project:localization`, `team:engineering`, and `team:ui`. The keys `manager`
 and `cost-center` declare no scope, so they cause no pass. The chunk keeps both
 as tags.
@@ -93,31 +113,54 @@ Two scopes with different instructions therefore extract different facts from
 one chunk, because the content that matters to a team differs from the content
 that matters to one person.
 
-### The global scope
+### An unsliced scope
 
-Every partition holds a **global scope**. Mnemonic creates it with the partition
-and fills it with system defaults, so a partition produces long-term memory
-before an application has configured anything.
+An **unsliced scope** holds a **match prefix** and one fixed tag. It selects
+each document that the prefix matches, and mnemonic processes that document one
+time. Every pass applies the same fixed tag, so the scope produces one set of
+observations over all the content it selects.
 
-The global scope takes every document of its partition. It reads no tag key to
-decide, and that is what makes it different from every other scope. It adds one
-tag to each item that it processes: `$$scope: global`. The facts, the
-observations and the conclusions of the global scope carry that tag, and a
-recall reaches them by it.
+The match prefix is compared with the start of a tag. A tag is read for this as
+its key, a colon, and its value. A scope selects a document when one tag of that
+document starts with the prefix, and an empty prefix selects every document.
 
-A partition that declares no other scope processes all of its content in the
-global scope. This is what an application gets when it supplies a store and
-little else.
+| Prefix | What the scope selects |
+| --- | --- |
+| empty | every document of the partition |
+| `team:` | a document that holds a tag with the key `team` |
+| `team:eng` | a document tagged `team:engineering`, and one tagged `team:eng` |
+| `team:engineering` | a document tagged `team:engineering` |
 
-The global scope cannot be removed, and an application that does not want it
-turns it off. When it is on, every document is processed one more time, in the
-global scope as well as in each scope that its tags select. When it is off, a
-document that carries no tag of an enabled scope is chunked and never
-extracted.
+The match is a prefix so that one form covers every case, from all content to
+one key to one pair, and an application writes the case it needs.
 
-The instructions of the global scope are configuration like any other. Mnemonic
-supplies values when it creates the partition, and an application replaces them
-whenever it wants to.
+The prefix reads the key and the value as one text, so a prefix that holds no
+colon matches every key that starts with it: `team` also selects a document
+tagged `teamwork:friday`. An application that wants one key writes the colon.
+
+The fixed tag is what the scope applies to the facts, the observations and the
+conclusions it produces. The application chooses its key and its value, and
+neither one has a relation to the match prefix. A scope can select `env:prod`
+and tag what it produces `deployment:live`.
+
+A partition that declares one unsliced scope with an empty prefix processes all
+of its content in that scope. This is the least configuration that produces
+long-term memory.
+
+### One tag for each scope
+
+Two scopes of a partition never apply the same tag.
+
+A sliced scope claims its key with no value, because the value comes from the
+document, so a partition holds one sliced scope for each key. An unsliced scope
+claims its key and its value together, so two unsliced scopes share a key when
+their values differ. A sliced scope holds no value and an unsliced scope holds
+one, so the rule is one constraint over the key and the value of a scope.
+
+A sliced scope on `team` and an unsliced scope that applies `team:all` therefore
+both stand. Each one produces its own records. A recall that names the tag
+`team:all` reads the records of the unsliced scope, and it reads the records of
+the `team:all` pass of the sliced scope when a document holds that tag.
 
 ### One writer for each partition
 
@@ -156,6 +199,17 @@ change what a layer attends to. It removes nothing that mnemonic put there.
 A scope controls two layers, so it holds two texts: one for extraction and one
 for consolidation.
 
+A scope also holds a **model id** for each layer. Mnemonic reads neither: it
+gives the id to the model provider, with the partition and the usage type of
+the call, and the provider answers with the model to run that work on. An
+application that names no id on a scope leaves the choice to its provider.
+`overview.md` gives the extension point.
+
+The id is a scope record rather than a setting of the engine for the reason the
+instructions are: a scope is written at runtime, so an application gives a new
+tenant its own model with no deploy. What the engine holds is the provider,
+which is code.
+
 A scope controls no part of focus work. A focus is a record under a scope, and
 it carries its own question. That question is the guidance that focus work
 needs, so the scope adds none. `consolidation.md` gives the focus.
@@ -183,7 +237,8 @@ the entity and the graph.
 
 A vocabulary takes a scope out of the group that shares one extraction call, in
 the way that naming a subject in the instructions does. Two scopes share a call
-when they supply the same instructions and the same vocabulary.
+when they supply the same instructions, the same vocabulary and the same model
+id.
 
 ### Scopes that share instructions
 
@@ -195,6 +250,11 @@ Mnemonic makes the call one time and writes its facts for each scope in the
 group. Each scope still gets its own fact rows, because a fact belongs to one
 scope and carries the tags that the rule below gives it. The scopes share the
 call and nothing else.
+
+A group is the scopes of one partition that hold the same extraction
+instructions, the same vocabulary and the same extraction model id. The model id
+is part of it because the call is one request to one model: two scopes that ask
+for different models ask for different calls, whatever their prompts say.
 
 A chunk with four scope values, in a partition where no scope supplies
 extraction text, therefore costs one extraction call rather than four. This is
@@ -216,13 +276,21 @@ of the other, and the boundary would not hold.
 ### The tags of a derived record
 
 A fact that extraction produces belongs to the scope of the pass that produced
-it. Its tags are the tags of the chunk, less every tag that carries the key of
-that scope with a different value. On the example chunk:
+it. It holds the tags of its chunk and the tag of its pass.
+
+A sliced scope drops what its slice leaves out: the fact keeps the tags of the
+chunk, less every tag that holds the key of that scope with a different value.
+On the example chunk:
 
 - the `user:bob` pass and the `project:localization` pass each keep all six
   tags;
 - the `team:engineering` pass drops `team:ui`;
 - the `team:ui` pass drops `team:engineering`.
+
+An unsliced scope drops nothing. It divides its content by no key, so every tag
+of the chunk holds for the fact whatever key it carries. A fact of an unsliced
+scope over the example chunk keeps all six tags and takes the tag of the scope
+beside them.
 
 An observation carries the scope tag alone. It carries no source tags, because
 its facts come from many sources and their tags disagree.
@@ -271,10 +339,10 @@ ingest path in `ingest.md` already processes it for that scope. Neither path
 does the work of the other, and a document that arrives during a backfill needs
 no special handling.
 
-A scope selects a document in one way for both paths: the global scope selects
-every document, and any other scope selects a document that holds a tag with
-its key. A scope that is off selects none, so a backfill of it is refused and
-its position stays where it is.
+A scope selects a document in one way for both paths: a sliced scope selects a
+document that holds a tag with its key, and an unsliced scope selects a document
+that its match prefix matches. A scope whose extraction is off selects none, so
+a backfill of it is refused and its position stays where it is.
 
 The rows and the position are written in one commit, so a backfill queues each
 document one time. A second call on that scope queues nothing, because the
@@ -285,21 +353,35 @@ An application stops a backfill by turning the scope off. Its rows stay in the
 pending set, no planner packs them, and they run when the scope is on again. A
 clear removes them.
 
-### A scope that is off
+### A layer that is off
 
-A scope is enabled when it is written, and an application turns it off and on
-again. Extraction and consolidation read no scope that is off.
+A scope controls two layers, and each one is on or off by itself. Both are on
+when the scope is written, and an application turns either off and on again.
+Extraction reads no scope whose extraction is off, and consolidation reads no
+scope whose consolidation is off.
 
-A scope that is off selects no chunk and no written fact, so an ingest writes no
-work for it, and a written fact that no enabled scope selects is refused. The
-work that the scope already holds stays in the store: the chunks that wait for
+The two are separate because they cost differently and fail differently. An
+application that wants the facts of a scope and none of its observations turns
+consolidation off and keeps extraction on. One that wants to stop the model
+calls of a scope for a while, and to keep consolidating the facts that are
+already there, turns extraction off.
+
+A layer that is off takes no new work. No chunk waits for the extraction of a
+scope whose extraction is off, and a written fact gets no row in a scope whose
+consolidation is off, because consolidation is the layer that reads a written
+fact and extraction never does. A written fact that no scope consolidates is
+refused.
+
+The work that a layer already holds stays in the store: the chunks that wait for
 its extraction, the conflicts of its facts, the facts that wait for
 consolidation, and the observations that lost a fact. No planner plans that
-work, and a job planned before the scope was turned off reads nothing for it.
-The work runs when the scope is on again.
+work, and a job planned before the layer was turned off reads nothing for it.
+The work runs when the layer is on again.
 
-A backfill, a reprocess and a consolidation of that one scope refuse a scope
-that is off. The records the scope produced stay, and a recall returns them.
+A backfill and a reprocess refuse a scope whose extraction is off, because a
+backfill queues extraction. A consolidation of one scope refuses a scope whose
+consolidation is off. The records the scope produced stay, and a recall returns
+them.
 
 ### Clear, reprocess and remove
 

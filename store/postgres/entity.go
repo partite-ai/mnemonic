@@ -84,7 +84,7 @@ func (c *conn) createEntities(ctx context.Context, names []store.NewEntity) ([]s
 	if len(names) == 0 {
 		return nil, nil
 	}
-	pid, err := c.ensurePartition(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return nil, err
 	}

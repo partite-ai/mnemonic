@@ -153,7 +153,7 @@ func (c *conn) queueConsolidation(ctx context.Context, scope store.ScopeID) ([]s
 		if err != nil {
 			return nil, err
 		}
-		if !sc.Enabled {
+		if !sc.ConsolidationEnabled {
 			return nil, store.ErrScopeDisabled
 		}
 	}

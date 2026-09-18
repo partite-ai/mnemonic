@@ -162,11 +162,25 @@ func (e *Engine) DiscardWork(ctx context.Context, ids []WorkID) error {
 	}))
 }
 
+// CreatePartition writes a partition, which is what an application does for a
+// new tenant. A partition holds no scope until the application creates one, and
+// [Engine.CreateScope] is what writes each one.
+//
+// It returns [ErrPartitionExists] when the store already holds that partition,
+// and it writes nothing in that case. No other call creates a partition: an
+// ingest, a written fact and a new scope each return [ErrNotFound] when the
+// partition does not exist, so a mistake in a partition key never writes one.
+func (e *Engine) CreatePartition(ctx context.Context, p Partition) error {
+	return translate(e.store.Write(ctx, store.Partition(p), func(ctx context.Context, tx store.WriteTx) error {
+		return tx.CreatePartition(ctx)
+	}))
+}
+
 // Partitions returns one page of the partitions of the store.
 //
-// A partition holds the memory of one tenant, and mnemonic creates one when it
-// first writes into it. The store holds the key of a partition and nothing
-// else, so this is the list of tenants that the store holds memory for.
+// A partition holds the memory of one tenant, and [Engine.CreatePartition]
+// writes one. The store holds the key of a partition and nothing else, so this
+// is the list of tenants that the store holds memory for.
 func (e *Engine) Partitions(ctx context.Context, s PartitionSearch) (page.Set[Partition], error) {
 	var out page.Set[Partition]
 	err := e.store.ReadSystem(ctx, func(ctx context.Context, tx store.SystemReadTx) error {
@@ -196,10 +210,9 @@ func (e *Engine) CountPartitions(ctx context.Context) (int, error) {
 // This is how an application forgets a tenant. Nothing of that partition
 // remains, and no other partition is touched.
 //
-// It returns [ErrNotFound] when the store holds no such partition. A partition
-// that something writes into while this runs is written again, because
-// mnemonic creates a partition when it first writes into it, so an application
-// removes one that nothing is ingesting into.
+// It returns [ErrNotFound] when the store holds no such partition. An
+// application removes a partition that nothing writes to. An ingest that this
+// removal passed fails, because mnemonic writes no partition record on its own.
 func (e *Engine) DeletePartition(ctx context.Context, p Partition) error {
 	return translate(e.store.WriteSystem(ctx, func(ctx context.Context, tx store.SystemWriteTx) error {
 		return tx.DeletePartition(ctx, store.Partition(p))

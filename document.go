@@ -65,6 +65,14 @@ type Chunk struct {
 	// Tags are the tags of the document, and Time is the time of the document.
 	Tags []Tag
 	Time time.Time
+
+	// Speaker is who produced the document of this chunk. It is nil for a
+	// document that names none.
+	//
+	// A turn away from its speaker says less: "I made this bowl" states who
+	// made it only when the name is beside it. An application that shows a
+	// chunk back states who said it from this.
+	Speaker *Speaker
 }
 
 // A DocumentSort is what a list of documents is ordered by.
@@ -213,6 +221,71 @@ func (e *Engine) DocumentChunks(ctx context.Context, p Partition, id DocumentID,
 	return out, translate(err)
 }
 
+// Chunks returns the chunks named, in the order they were said. A chunk that
+// the partition does not hold is left out, so a caller that needs to know reads
+// the count of what came back.
+//
+// It is how an application follows a chunk that a recall named: the provenance
+// of a fact is the chunk it was taken from, and this reads that chunk.
+func (e *Engine) Chunks(ctx context.Context, p Partition, ids []ChunkID) ([]Chunk, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	held := make([]store.ChunkID, 0, len(ids))
+	for _, id := range ids {
+		held = append(held, store.ChunkID(id))
+	}
+	var out []Chunk
+	err := e.store.Read(ctx, store.Partition(p), func(ctx context.Context, tx store.ReadTx) error {
+		rows, err := tx.SourceChunks(ctx, held)
+		out = chunksOf(rows)
+		return err
+	})
+	return out, translate(err)
+}
+
+// ChunksBefore returns the chunks that come before one chunk, nearest first, up
+// to limit of them.
+//
+// Before means earlier in the same document, and then the chunks of the
+// documents earlier in the same conversation. A chunk of a document that
+// belongs to no conversation is preceded only by the chunks of its own
+// document.
+//
+// It is what an application reads to show what was said around a chunk it
+// holds. Nearest first, so a caller that can afford only a few takes the ones
+// closest to the chunk it started from.
+func (e *Engine) ChunksBefore(ctx context.Context, p Partition, id ChunkID, limit int) ([]Chunk, error) {
+	var out []Chunk
+	err := e.store.Read(ctx, store.Partition(p), func(ctx context.Context, tx store.ReadTx) error {
+		rows, err := tx.SourceChunksBefore(ctx, store.ChunkID(id), limit)
+		out = chunksOf(rows)
+		return err
+	})
+	return out, translate(err)
+}
+
+// ChunksAfter returns the chunks that come after one chunk, nearest first, up
+// to limit of them. It is the mirror of [Engine.ChunksBefore].
+func (e *Engine) ChunksAfter(ctx context.Context, p Partition, id ChunkID, limit int) ([]Chunk, error) {
+	var out []Chunk
+	err := e.store.Read(ctx, store.Partition(p), func(ctx context.Context, tx store.ReadTx) error {
+		rows, err := tx.SourceChunksAfter(ctx, store.ChunkID(id), limit)
+		out = chunksOf(rows)
+		return err
+	})
+	return out, translate(err)
+}
+
+// chunksOf reads the chunks of a source chunk read.
+func chunksOf(held []store.SourceChunk) []Chunk {
+	out := make([]Chunk, 0, len(held))
+	for _, one := range held {
+		out = append(out, chunkOf(one.Chunk))
+	}
+	return out
+}
+
 // DeleteDocument removes a document and everything that came from it: its
 // chunks, and the facts that extraction took from those chunks.
 //
@@ -280,6 +353,7 @@ func chunkOf(c store.Chunk) Chunk {
 		Sequence: c.Sequence,
 		Tags:     sliceOf(c.Tags, tagOf),
 		Time:     c.Time,
+		Speaker:  speakerOf(c.Speaker),
 	}
 }
 

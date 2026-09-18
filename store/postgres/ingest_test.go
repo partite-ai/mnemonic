@@ -9,13 +9,23 @@ import (
 	"testing"
 
 	"github.com/partite-ai/mnemonic"
+	"github.com/partite-ai/mnemonic/provider/model"
 	"github.com/partite-ai/optional"
 
 	"github.com/partite-ai/mnemonic/store"
 )
 
+// The tag that the unsliced scope of newEngine applies to what it produces.
+const (
+	allScopeKey   = "scope"
+	allScopeValue = "all"
+)
+
 // newEngine returns an engine over the store that takes no work. Nothing
 // claims work yet, so the tests here write the queue and read it back.
+//
+// It creates the tenant partition and the one unsliced scope that most tests
+// here read, which takes every document and tags what it produces scope:all.
 func newEngine(t *testing.T, s *Store, opts ...mnemonic.Option) *mnemonic.Engine {
 	t.Helper()
 	e, err := mnemonic.New(s, append(opts, mnemonic.WithoutWork())...)
@@ -23,7 +33,46 @@ func newEngine(t *testing.T, s *Store, opts ...mnemonic.Option) *mnemonic.Engine
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	return e
+}
+
+// newBareEngine returns an engine over a store that holds no partition, for a
+// test that reads or writes the partitions itself.
+func newBareEngine(t *testing.T, s *Store, opts ...mnemonic.Option) *mnemonic.Engine {
+	t.Helper()
+	e, err := mnemonic.New(s, append(opts, mnemonic.WithoutWork())...)
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
+	t.Cleanup(func() { e.Close(false) })
+	return e
+}
+
+// prepare creates the tenant partition and its unsliced scope on an engine that
+// a test built for itself. It passes over what is there already, so a test that
+// builds a second engine over one store calls it too.
+func prepare(t *testing.T, e *mnemonic.Engine) {
+	t.Helper()
+	prepareIn(t, e, "tenant")
+}
+
+// prepareIn does the same for the partition named.
+func prepareIn(t *testing.T, e *mnemonic.Engine, p mnemonic.Partition) {
+	t.Helper()
+	err := e.CreatePartition(t.Context(), p)
+	if err != nil && !errors.Is(err, mnemonic.ErrPartitionExists) {
+		t.Fatalf("CreatePartition(%q) = %v", p, err)
+	}
+	_, err = e.CreateScope(t.Context(), p, mnemonic.ScopeCreateInput{
+		Name:  "All",
+		Kind:  mnemonic.ScopeUnsliced,
+		Key:   allScopeKey,
+		Value: allScopeValue,
+	})
+	if err != nil && !errors.Is(err, mnemonic.ErrDuplicateScopeKey) {
+		t.Fatalf("CreateScope() = %v", err)
+	}
 }
 
 // count runs a query that returns one number.
@@ -71,7 +120,7 @@ func TestIngestWritesThroughToSQLite(t *testing.T) {
 	if got := count(t, s, `SELECT count(*) FROM chunks`); got != 1 {
 		t.Errorf("chunks = %d, want 1", got)
 	}
-	// The global scope leaves the chunk waiting for extraction, and the
+	// The unsliced scope leaves the chunk waiting for extraction, and the
 	// default indexing asks for an embedding.
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction`); got != 1 {
 		t.Errorf("chunks that wait for extraction = %d, want 1", got)
@@ -115,7 +164,7 @@ func TestIngestOfALongDocumentWritesTheWorkOfEachChunk(t *testing.T) {
 	if got := count(t, s, `SELECT count(*) FROM jobs`); got != chunks {
 		t.Errorf("jobs = %d, want %d: one embedding for each chunk", got, chunks)
 	}
-	// Every chunk waits for the global scope and for the user scope.
+	// Every chunk waits for the unsliced scope and for the user scope.
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction p
 		JOIN chunks c ON c.id = p.chunk_id`); got != 2*chunks {
 		t.Errorf("rows that wait for extraction = %d, want %d: one for each chunk and scope", got, 2*chunks)
@@ -123,7 +172,7 @@ func TestIngestOfALongDocumentWritesTheWorkOfEachChunk(t *testing.T) {
 }
 
 // Ingest puts each chunk in the pending set one time for each enabled scope
-// that selects the document: the global scope, and every scope whose key a tag
+// that selects the document: the unsliced scope, and every scope whose key a tag
 // of the document holds, however many values the tags give that key. A key
 // that declares no scope and a scope that is off select nothing.
 func TestIngestPutsAChunkInThePendingSetForEachScopeThatSelectsIt(t *testing.T) {
@@ -138,7 +187,7 @@ func TestIngestPutsAChunkInThePendingSetForEachScopeThatSelectsIt(t *testing.T) 
 		scopes[key] = made.ID
 	}
 	switchScope(t, m, scopes["project"], false)
-	global := globalScope(t, m).ID
+	all := allScope(t, m).ID
 
 	waiting := func(tags ...mnemonic.Tag) []int64 {
 		t.Helper()
@@ -173,13 +222,13 @@ func TestIngestPutsAChunkInThePendingSetForEachScopeThatSelectsIt(t *testing.T) 
 		mnemonic.Tag{Key: "manager", Value: "jim"},
 		mnemonic.Tag{Key: "project", Value: "atlas"},
 	)
-	want := []int64{int64(global), int64(scopes["user"]), int64(scopes["team"])}
+	want := []int64{int64(all), int64(scopes["user"]), int64(scopes["team"])}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("the chunk waits for the scopes %v, want %v", got, want)
 	}
 
-	switchScope(t, m, global, false)
+	switchScope(t, m, all, false)
 	if got := waiting(mnemonic.Tag{Key: "manager", Value: "jim"}); len(got) != 0 {
 		t.Errorf("a chunk that no enabled scope selects waits for %v, want nothing", got)
 	}
@@ -283,11 +332,11 @@ func TestEveryPartitionHoldsAGlobalScope(t *testing.T) {
 		strings.NewReader("Bob moved to San Francisco.")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	if got := count(t, s, "SELECT count(*) FROM scopes WHERE key = $1", store.ScopeTagKey); got != 1 {
-		t.Errorf("%d global scopes, want 1", got)
+	if got := count(t, s, "SELECT count(*) FROM scopes WHERE key = $1", allScopeKey); got != 1 {
+		t.Errorf("%d unsliced scopes, want 1", got)
 	}
 	if got := count(t, s, "SELECT count(*) FROM pending_extraction"); got != 1 {
-		t.Errorf("%d chunks wait for extraction, want the one in the global scope", got)
+		t.Errorf("%d chunks wait for extraction, want the one in the unsliced scope", got)
 	}
 }
 
@@ -310,7 +359,7 @@ func TestUpdateScopeKeepsTheKeyAndTheBackfill(t *testing.T) {
 
 	var id store.ScopeID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
+		if err := tx.CreatePartition(ctx); err != nil {
 			return err
 		}
 		var err error
@@ -381,4 +430,31 @@ func TestUpdateScopeKeepsTheKeyAndTheBackfill(t *testing.T) {
 	if got.ExtractionInstructions != "note the owners" {
 		t.Errorf("instructions = %q, want the replacement", got.ExtractionInstructions)
 	}
+}
+
+// byUsage answers each usage type with the model a test gave it. An engine
+// takes one model provider, so a test that drives both layers names both models
+// here, and a usage type with no model reads as an engine that cannot run that
+// work.
+type byUsage struct{ extract, consolidate model.Model }
+
+func (b byUsage) Model(_ context.Context, s model.Selection) (model.Model, error) {
+	if s.UsageType == model.UsageTypeConsolidation {
+		return b.consolidate, nil
+	}
+	return b.extract, nil
+}
+
+// extractsWith and consolidatesWith give an engine a model provider that
+// answers one layer, and withModels one that answers both.
+func extractsWith(m model.Model) mnemonic.Option {
+	return mnemonic.WithModelProvider(byUsage{extract: m})
+}
+
+func consolidatesWith(m model.Model) mnemonic.Option {
+	return mnemonic.WithModelProvider(byUsage{consolidate: m})
+}
+
+func withModels(extract, consolidate model.Model) mnemonic.Option {
+	return mnemonic.WithModelProvider(byUsage{extract: extract, consolidate: consolidate})
 }

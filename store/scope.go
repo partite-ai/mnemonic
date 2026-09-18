@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/partite-ai/optional"
@@ -9,18 +10,33 @@ import (
 	"github.com/partite-ai/mnemonic/page"
 )
 
-// A Scope is a configuration record in a partition. It declares one tag key,
-// and it holds the instructions that control extraction and consolidation under
-// that key.
+// A ScopeKind is how a scope divides the content that it selects. The two kinds
+// select content in different ways, and each one reads the fields of [Scope]
+// that its way needs.
+type ScopeKind uint8
+
+const (
+	// ScopeSliced divides the content of a scope by the values of its key. A
+	// sliced scope selects a document that holds a tag with [Scope.Key], and
+	// mnemonic processes that document one time for each value of the key. It
+	// reads no [Scope.Match] and holds no [Scope.Value].
+	ScopeSliced ScopeKind = iota
+
+	// ScopeUnsliced keeps the content of a scope whole. An unsliced scope
+	// selects each document that [Scope.Match] matches, mnemonic processes
+	// that document one time, and every record of the scope takes [Scope.Key]
+	// and [Scope.Value] as its scope tag.
+	ScopeUnsliced
+)
+
+// A Scope is a configuration record in a partition. It selects content, it
+// applies one tag to every record it produces, and it holds the instructions
+// that control extraction and consolidation over that content.
 //
-// A chunk falls in a scope when it holds a tag with that key, and mnemonic
-// processes the chunk once for each value of the key. A chunk tagged
-// team:engineering and team:ui therefore gets two passes under the Team scope,
-// and each pass writes its own facts.
-//
-// Every partition holds a global scope, which takes every document and reads no
-// tag key. [Scope.IsGlobal] reports it. The global scope cannot be removed, and
-// an application that does not want it turns it off with [ScopeUpdate.Enabled].
+// A scope is sliced or unsliced, and [ScopeKind] gives the two kinds. A sliced
+// scope tagged team gets two passes over a chunk tagged team:engineering and
+// team:ui, and each pass writes its own facts. An unsliced scope gets one pass
+// over that chunk, and it writes the facts of its own fixed tag.
 type Scope struct {
 	ID ScopeID
 
@@ -30,10 +46,38 @@ type Scope struct {
 	Name        string
 	Description string
 
-	// Key is the tag key this scope declares. It is [ScopeTagKey] for the
-	// global scope. A scope keeps the key it was created with, because the
-	// facts and the observations it produced carry that key in their tags.
+	// Kind is how the scope divides the content it selects.
+	Kind ScopeKind
+
+	// Key is the tag key this scope declares. A sliced scope slices the
+	// content it selects by the values of this key. An unsliced scope applies
+	// this key with Value.
+	//
+	// A scope keeps the key it was created with, because the facts and the
+	// observations it produced carry that key in their tags.
 	Key string
+
+	// Value is the tag value that an unsliced scope applies with Key. A sliced
+	// scope takes the value of each pass from the document, so it holds none
+	// and this is empty.
+	//
+	// Key and Value together are unique in a partition, so two unsliced scopes
+	// share a key when their values differ, and a partition holds one sliced
+	// scope for each key.
+	Value string
+
+	// Match selects the documents of an unsliced scope. It is compared with
+	// the start of a tag, and a tag is read for this as its key, a colon and
+	// its value. The scope selects a document when one tag of that document
+	// starts with Match, and an empty Match selects every document.
+	//
+	// A Match of "team:" selects a document that holds any tag with the key
+	// team, and a Match of "team:eng" selects one tagged team:engineering. A
+	// Match that holds no colon is compared across the colon, so "team" also
+	// selects a document tagged teamwork:friday.
+	//
+	// A sliced scope selects by Key and holds no Match.
+	Match string
 
 	// ExtractionInstructions and ConsolidationInstructions are added to the
 	// prompt of their layer. Mnemonic supplies the part that makes the layer
@@ -46,6 +90,16 @@ type Scope struct {
 	// one extraction call for each chunk however many scopes it declares.
 	ExtractionInstructions    string
 	ConsolidationInstructions string
+
+	// ExtractionModel and ConsolidationModel are the model ids that mnemonic
+	// gives the model provider when it runs the work of each layer. Both are
+	// empty for a scope that names none, and the provider then chooses.
+	//
+	// Two scopes share one extraction call when they share the id as well as
+	// the instructions and the vocabulary, because the call is one request to
+	// one model.
+	ExtractionModel    string
+	ConsolidationModel string
 
 	// Labels is the controlled vocabulary that extraction puts on the facts of
 	// this scope. It is empty for a scope that declares none, and extraction
@@ -61,20 +115,20 @@ type Scope struct {
 	// instructions does.
 	Labels []Label
 
-	// Enabled states whether extraction and consolidation read this scope. A
-	// scope is written enabled, and [ScopeUpdate.Enabled] turns it off.
+	// ExtractionEnabled and ConsolidationEnabled state whether each layer reads
+	// this scope. A scope is written with both on, and [ScopeUpdate] turns
+	// either off.
 	//
-	// A scope that is not enabled selects no chunk and no written fact, so an
-	// ingest writes no work for it. The work it already holds stays in the
-	// store: the chunks that wait for its extraction, the facts that wait for
-	// its consolidation, and its observations that lost a fact. No planner
-	// plans that work and no job reads it, and it runs when the scope is
-	// enabled again. The records the scope produced stay, and a recall
-	// returns them.
-	//
-	// The global scope cannot be removed, and this is how an application turns
-	// it off.
-	Enabled bool
+	// A layer that is off takes no new work. No chunk waits for the extraction
+	// of a scope whose extraction is off, and a written fact gets no row in a
+	// scope whose consolidation is off. The work the scope already holds stays
+	// in the store: the chunks that wait for its extraction, the facts that
+	// wait for its consolidation, and its observations that lost a fact. No
+	// planner plans that work and no job reads it, and it runs when the layer
+	// is on again. The records the scope produced stay, and a recall returns
+	// them.
+	ExtractionEnabled    bool
+	ConsolidationEnabled bool
 
 	// IngestWatermark is the highest document identity in the partition at the
 	// moment this scope was written, or at the moment a clear returned it to
@@ -100,24 +154,35 @@ type Scope struct {
 // set stays as it is, so a caller writes the name of a scope without reading
 // the scope first and without replacing anything else.
 //
-// The key of a scope, the state of its backfill and the times of its record are
-// absent from it. A scope keeps the key it was created with, because the facts
-// and the observations it produced carry that key in their tags. A backfill
-// moves its own state, and the store writes the times.
+// The kind of a scope, its key and its value are absent from it. A scope keeps
+// all three for its whole life, because every record it produced carries the
+// tag they make. The state of its backfill and the times of its record are
+// absent as well: a backfill moves its own state, and the store writes the
+// times.
 type ScopeUpdate struct {
 	Name        optional.Optional[string]
 	Description optional.Optional[string]
 
+	// Match replaces the match prefix of an unsliced scope, which no record
+	// carries. It applies to the documents that ingest reads after it, and a
+	// reprocess reads the content of the scope again under the new prefix. A
+	// store refuses it for a sliced scope.
+	Match optional.Optional[string]
+
 	ExtractionInstructions    optional.Optional[string]
 	ConsolidationInstructions optional.Optional[string]
+
+	ExtractionModel    optional.Optional[string]
+	ConsolidationModel optional.Optional[string]
 
 	// Labels replaces the whole vocabulary of the scope. An empty slice takes
 	// its labels away, and a Labels that is not set leaves them.
 	Labels optional.Optional[[]Label] `modelg:"converter:json"`
 
-	// Enabled turns extraction and consolidation of the scope on or off.
-	// [Scope.Enabled] gives what each one means.
-	Enabled optional.Optional[bool]
+	// ExtractionEnabled and ConsolidationEnabled turn each layer of the scope
+	// on or off. [Scope.ExtractionEnabled] gives what each one means.
+	ExtractionEnabled    optional.Optional[bool]
+	ConsolidationEnabled optional.Optional[bool]
 }
 
 // A ScopeSort is what a list of scopes is ordered by.
@@ -166,15 +231,27 @@ type LabelValue struct {
 	Description string
 }
 
-// IsGlobal reports whether this is the global scope of its partition. The
-// global scope takes every document, whatever its tags, and tags what it
-// produces with [ScopeTagKey] and [ScopeGlobal].
-func (s Scope) IsGlobal() bool { return s.Key == ScopeTagKey }
+// Selects reports whether a scope of kind [ScopeUnsliced] selects a document
+// with these tags. It reads [Scope.Match] and nothing else, so it returns true
+// for every document when Match is empty.
+//
+// It is meaningless for a sliced scope, which selects by [Scope.Key].
+func (s Scope) Selects(tags []Tag) bool {
+	if s.Match == "" {
+		return true
+	}
+	for _, t := range tags {
+		if strings.HasPrefix(t.Key+":"+t.Value, s.Match) {
+			return true
+		}
+	}
+	return false
+}
 
 // A ScopeReader reads scopes.
 type ScopeReader interface {
-	// Scopes returns every scope of the partition, including the global scope.
-	// It returns an empty result for a partition that does not exist.
+	// Scopes returns every scope of the partition. It returns an empty result
+	// for a partition that does not exist.
 	//
 	// The work that runs over the scopes of a partition reads this, so it
 	// takes no filter and no page.
@@ -198,13 +275,17 @@ type ScopeReader interface {
 // A ScopeWriter creates and removes scopes, and queues their backfill.
 type ScopeWriter interface {
 	// CreateScope writes a scope and returns its identity. It writes the times
-	// of the record, and it returns [ErrDuplicateScopeKey] when the partition
-	// already holds a scope with that key.
+	// of the record. It returns [ErrNotFound] when the partition does not
+	// exist, and [ErrDuplicateScopeKey] when the partition already holds a
+	// scope with that key and that value.
 	CreateScope(ctx context.Context, s Scope) (ScopeID, error)
 
 	// UpdateScope writes the fields that u sets on the scope that id names, and
 	// leaves every other field as it is. It writes the time of the change, and
 	// it returns [ErrNotFound] when the partition holds no such scope.
+	//
+	// It refuses a [ScopeUpdate.Match] on a scope of kind [ScopeSliced], which
+	// selects by its key and holds no match prefix.
 	UpdateScope(ctx context.Context, id ScopeID, u ScopeUpdate) error
 
 	// DeleteScope removes the scope record. Facts, observations and conclusions
@@ -243,9 +324,11 @@ type ScopeWriter interface {
 	// sets the position to the watermark, in the same commit, so a second call
 	// queues nothing.
 	//
-	// A scope selects a document as ingest does in [DocumentWriter.PutChunks].
-	// A scope that is not enabled selects no document, and its position stays
-	// where it is.
+	// A scope selects a document as ingest does in [DocumentWriter.PutChunks]:
+	// a sliced scope selects a document that holds a tag with its key, and an
+	// unsliced scope selects a document that its match prefix matches. A scope
+	// that is not enabled selects no document, and its position stays where it
+	// is.
 	BackfillScope(ctx context.Context, id ScopeID, after DocumentID) error
 }
 
@@ -255,7 +338,8 @@ type ScopeWriter interface {
 type ScopePass struct {
 	Scope ScopeID
 
-	// Value is the value of the scope's tag key on the source document. It is
-	// [ScopeGlobal] for the global scope.
+	// Value is the value that the pass applies with the key of its scope. It
+	// comes from the source document for a sliced scope, and it is
+	// [Scope.Value] for an unsliced scope.
 	Value string
 }

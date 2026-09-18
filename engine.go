@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/partite-ai/mnemonic/internal/chunk"
 	"github.com/partite-ai/mnemonic/internal/consolidate"
@@ -26,13 +27,15 @@ var (
 	// second ingest under one key has no meaning.
 	ErrDuplicateExternalID = errors.New("mnemonic: external id already in use")
 
-	// ErrReservedTag reports a tag whose key starts with [SystemTagPrefix]. Those
-	// keys belong to mnemonic.
-	ErrReservedTag = errors.New("mnemonic: tag key is reserved")
+	// ErrPartitionExists reports a create of a partition that the store already
+	// holds. Nothing is written.
+	ErrPartitionExists = errors.New("mnemonic: partition already exists")
 
-	// ErrDuplicateScopeKey reports a scope whose tag key another scope of the
-	// partition already declares. One key names one scope, so two would leave
-	// the pass that a chunk falls in ambiguous.
+	// ErrDuplicateScopeKey reports a scope whose tag another scope of the
+	// partition already applies. Two scopes that applied one tag would leave
+	// the scope of a record ambiguous. A sliced scope claims its key with no
+	// value, so a partition holds one sliced scope for each key, and two
+	// unsliced scopes share a key when their values differ.
 	ErrDuplicateScopeKey = errors.New("mnemonic: scope key already in use")
 
 	// ErrInvalidContent reports content that does not hold the [Format] the
@@ -49,9 +52,8 @@ var (
 	ErrJobClaimed = errors.New("mnemonic: job already claimed")
 
 	// ErrScopeDisabled reports a backfill, a reprocess or a consolidation of a
-	// scope that is not enabled, and a written fact that no enabled scope
-	// selects. Extraction and consolidation read no such scope, so the call
-	// would queue work that nothing runs.
+	// scope that is not enabled. Extraction and consolidation read no such
+	// scope, so the call would queue work that nothing runs.
 	ErrScopeDisabled = errors.New("mnemonic: scope is not enabled")
 )
 
@@ -70,16 +72,24 @@ type Engine struct {
 	dispatch WorkDispatcher
 	workers  int
 
-	// embedder is the active embedder, which a query embeds with, and pending
-	// is the format an application is building out. Every write embeds with
-	// both, and batch and pendingBatch gather the texts of the embedding work
-	// that runs at one time into one request for each.
-	embedder     embedding.Embedder
-	pending      embedding.Embedder
-	batch        *embedBatch
-	pendingBatch *embedBatch
-	batchSize    int
-	policy       WorkFailurePolicy
+	// embedders states the embedders of each partition: the active one, which
+	// a query embeds with, and a pending one in the format an application is
+	// building out. Every write embeds with both. [WithEmbeddingProvider] sets
+	// it, and [WithEmbedder] sets a provider that answers with one embedder for
+	// every partition. It is nil for an engine that embeds nothing.
+	embedders embedding.Provider
+
+	// single is what [WithEmbedder] and [WithPendingEmbedder] hold. New turns
+	// it into the provider that answers for every partition.
+	single embedding.Set
+
+	// sets holds the embedders of each partition this engine has read, with a
+	// batcher for each of them. A batcher gathers the texts of the embedding
+	// work that runs at one time into one request. setsMu guards the map.
+	sets      map[store.Partition]*embedSet
+	setsMu    sync.Mutex
+	batchSize int
+	policy    WorkFailurePolicy
 
 	// extractBatch is the run of chunks that one extraction call reads.
 	// [WithExtractionBatch] sets it.
@@ -91,19 +101,12 @@ type Engine struct {
 	extractSweep     Schedule
 	consolidateSweep Schedule
 
-	// model answers every call that no more particular option named a model
-	// for. [WithModel] sets it.
-	model model.Model
-
-	// extractor answers the calls that read chunks into facts. It is nil until
-	// an option sets one, and an engine without one leaves its extraction work
-	// in the queue.
-	extractor model.Model
-
-	// consolidator answers the calls that fold facts into observations. It is
-	// nil until an option sets one, and [Engine.Consolidate] fails on an engine
-	// without one.
-	consolidator model.Model
+	// models chooses the model that each piece of work runs on, from the
+	// partition, the kind of work, and the model id the scope of that work
+	// holds. [WithModelProvider] sets it. It is nil until an option sets one,
+	// and an engine without one leaves its extraction work in the queue and
+	// fails [Engine.Consolidate] with [ErrNoConsolidator].
+	models model.Provider
 
 	// batchFacts is how many facts one consolidation call reads, and
 	// batchTokens is what the variable part of that call may come to. A batch
@@ -196,12 +199,18 @@ func New(s store.Store, opts ...Option) (*Engine, error) {
 		e.batchSize = DefaultEmbedBatch
 	}
 
-	// Everything that embeds reads the embedder through the wrapper that checks
-	// what it returns, so no caller checks for itself.
-	e.embedder = embed.Checked(e.embedder)
-	e.pending = embed.Checked(e.pending)
-	if err := e.formats(); err != nil {
-		return nil, err
+	// An embedder given to the engine is checked here, where the application
+	// can correct it, rather than when the first piece of work embeds. A
+	// provider answers for one partition at a time, so its answers are checked
+	// as they arrive.
+	if e.single.Active != nil || e.single.Pending != nil {
+		if e.embedders != nil {
+			return nil, errors.New("mnemonic: an embedder and an embedding provider, want one of the two")
+		}
+		if err := embed.Check(e.single); err != nil {
+			return nil, err
+		}
+		e.embedders = embedding.SingleEmbedder(e.single.Active, e.single.Pending)
 	}
 	if e.waveWidth == 0 {
 		e.waveWidth = 1
@@ -237,15 +246,6 @@ func New(s store.Store, opts ...Option) (*Engine, error) {
 		e.similar = DefaultMinSimilarity
 	}
 
-	// A model given for every call answers the calls that no more particular
-	// option named one for.
-	if e.extractor == nil {
-		e.extractor = e.model
-	}
-	if e.consolidator == nil {
-		e.consolidator = e.model
-	}
-
 	// The queue opens a claimant when it is first asked for work, so an engine
 	// that takes none opens none. This matters for a store that allows one
 	// claimant at a time: a process that only ingests would otherwise take the
@@ -257,33 +257,21 @@ func New(s store.Store, opts ...Option) (*Engine, error) {
 	e.queue, e.work, e.cancel, e.done = q, work, cancel, make(chan struct{})
 	e.aborting, e.abort = context.WithCancel(context.Background())
 
-	// The batcher sends under the context of the engine rather than the
-	// context of whichever piece of work arrived first, so cancelling one
-	// piece of work does not fail the others in its batch.
-	if e.embedder != nil {
-		e.batch = newEmbedBatch(work, e.embedder, e.batchSize, requests(e.workers, e.batchSize))
-	}
-	if e.pending != nil {
-		e.pendingBatch = newEmbedBatch(work, e.pending, e.batchSize, requests(e.workers, e.batchSize))
-	}
-
 	// The engines that do the work read what the options settled, so they are
 	// built once the options have run.
-	e.recall = recall.New(e.store, e.similar, e.embedder, e.candidates)
+	e.recall = recall.New(e.store, e.similar, e.candidates)
 	e.extraction = extract.New(extract.Config{
 		Store:      e.store,
-		Model:      e.extractor,
-		Embedder:   e.embedder,
-		Pending:    e.pending,
+		Models:     e.models,
+		Embedders:  e.embedderSet,
 		EmbedBatch: e.batchSize,
 		Window:     extract.Window{Size: e.window.Size, Tokens: e.window.Tokens},
 		Agent:      e.agent,
 	})
 	e.consolidation = consolidate.New(consolidate.Config{
 		Store:         e.store,
-		Model:         e.consolidator,
-		Embedder:      e.embedder,
-		Pending:       e.pending,
+		Models:        e.models,
+		Embedders:     e.embedderSet,
 		EmbedBatch:    e.batchSize,
 		Recall:        e.recall,
 		BatchFacts:    e.batchFacts,
@@ -402,10 +390,10 @@ func WithEmbedder(em embedding.Embedder) Option {
 		if em == nil {
 			return errors.New("mnemonic: the embedder is nil")
 		}
-		if e.embedder != nil {
+		if e.single.Active != nil {
 			return errors.New("mnemonic: the embedder is set more than one time")
 		}
-		e.embedder = em
+		e.single.Active = em
 		return nil
 	}
 }
@@ -431,10 +419,34 @@ func WithPendingEmbedder(em embedding.Embedder) Option {
 		if em == nil {
 			return errors.New("mnemonic: the pending embedder is nil")
 		}
-		if e.pending != nil {
+		if e.single.Pending != nil {
 			return errors.New("mnemonic: the pending embedder is set more than one time")
 		}
-		e.pending = em
+		e.single.Pending = em
+		return nil
+	}
+}
+
+// WithEmbeddingProvider gives an engine an embedder for each partition, which
+// is what an application supplies when the embedding model is part of the
+// configuration of a tenant.
+//
+// The provider states the active embedder of a partition and the pending one,
+// and [WithEmbedder] and [WithPendingEmbedder] give the same thing for every
+// partition. An engine takes one of the two.
+//
+// The engine reads the set of a partition one time and holds it, with a batcher
+// for each embedder in it. A partition whose set holds no embedder takes no
+// vector, in the way that an engine without an embedder writes none.
+func WithEmbeddingProvider(p embedding.Provider) Option {
+	return func(e *Engine) error {
+		if p == nil {
+			return errors.New("mnemonic: the embedding provider is nil")
+		}
+		if e.embedders != nil {
+			return errors.New("mnemonic: the embedding provider is set more than one time")
+		}
+		e.embedders = p
 		return nil
 	}
 }
@@ -466,61 +478,29 @@ func WithEmbedBatch(n int) Option {
 	}
 }
 
-// WithModel gives an engine a model to make every call with: the calls that
-// read chunks into facts, and the calls that fold those facts into
-// observations.
+// WithModelProvider gives an engine the provider that chooses which model each
+// piece of work runs on.
 //
-// [WithExtractionModel] and [WithConsolidationModel] set one of the two on
-// their own, which is how an application gives the two kinds of call different
-// models. Either of them wins over this, whichever order the options are given
-// in.
+// Mnemonic calls the provider once for each piece of work, with the partition,
+// what the call is for, and the model id that the scope of that work holds. An
+// application reads all three and answers with the model it wants, so it
+// selects models from its own configuration rather than from a setting of the
+// engine. [Scope.ExtractionModel] and [Scope.ConsolidationModel] hold the ids.
 //
-// An engine with no model for a kind of call does none of that work: extraction
-// stays in the queue, and [Engine.Consolidate] fails with
-// [ErrNoConsolidator].
-func WithModel(m model.Model) Option {
+// An application that runs one model for every call supplies
+// [model.SingleModel].
+//
+// An engine with no provider does no model work: extraction stays in the queue,
+// and [Engine.Consolidate] fails with [ErrNoConsolidator].
+func WithModelProvider(p model.Provider) Option {
 	return func(e *Engine) error {
-		if m == nil {
-			return errors.New("mnemonic: the model is nil")
+		if p == nil {
+			return errors.New("mnemonic: the model provider is nil")
 		}
-		if e.model != nil {
-			return errors.New("mnemonic: the model is set more than one time")
+		if e.models != nil {
+			return errors.New("mnemonic: the model provider is set more than one time")
 		}
-		e.model = m
-		return nil
-	}
-}
-
-// WithExtractionModel gives an engine the model that reads chunks into facts,
-// and the model that decides between the facts of a window.
-//
-// It wins over [WithModel] for those calls.
-func WithExtractionModel(m model.Model) Option {
-	return func(e *Engine) error {
-		if m == nil {
-			return errors.New("mnemonic: the extraction model is nil")
-		}
-		if e.extractor != nil {
-			return errors.New("mnemonic: the extraction model is set more than one time")
-		}
-		e.extractor = m
-		return nil
-	}
-}
-
-// WithConsolidationModel gives an engine the model that folds facts into
-// observations. Consolidation is the long-term memory that most recalls return.
-//
-// It wins over [WithModel] for those calls.
-func WithConsolidationModel(m model.Model) Option {
-	return func(e *Engine) error {
-		if m == nil {
-			return errors.New("mnemonic: the consolidation model is nil")
-		}
-		if e.consolidator != nil {
-			return errors.New("mnemonic: the consolidation model is set more than one time")
-		}
-		e.consolidator = m
+		e.models = p
 		return nil
 	}
 }
@@ -658,7 +638,7 @@ func WithAgentName(name string) Option {
 // the model in every window that holds that turn, and each of those calls
 // writes what it finds. A fact names the chunks it came from, and a fact that
 // names an earlier chunk starts the work that keeps the fuller of two versions
-// of one claim. [WithExtractionModel] states what runs that work.
+// of one claim. [WithModelProvider] states what runs that work.
 type ExtractionChunkWindow struct {
 	// Size is how many chunks the window holds, counting the chunk being read.
 	// A size of one reads each chunk on its own, with nothing before it. It
@@ -913,6 +893,8 @@ func translate(err error) error {
 		return ErrDuplicateExternalID
 	case errors.Is(err, store.ErrDuplicateScopeKey):
 		return ErrDuplicateScopeKey
+	case errors.Is(err, store.ErrPartitionExists):
+		return ErrPartitionExists
 	case errors.Is(err, store.ErrNotFound):
 		return ErrNotFound
 	case errors.Is(err, chunk.ErrInvalidJSON):

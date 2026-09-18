@@ -14,7 +14,6 @@ import (
 	"github.com/partite-ai/mnemonic/internal/scope"
 	"github.com/partite-ai/mnemonic/internal/tokens"
 	"github.com/partite-ai/mnemonic/page"
-	"github.com/partite-ai/mnemonic/provider/embedding"
 	"github.com/partite-ai/mnemonic/store"
 )
 
@@ -44,11 +43,11 @@ type WrittenFact struct {
 	// time. Most facts have none.
 	Period TimeRange
 
-	// Tags are what the fact carries, and they decide which scopes hold it: the
-	// fact is written one time for each value of each tag key that a scope
-	// declares, and one time for the global scope, which takes everything.
-	//
-	// A key that starts with [SystemTagPrefix] belongs to mnemonic and is refused.
+	// Tags are what the fact carries, and they decide which scopes hold it. The
+	// fact is written one time for each pass that these tags select, which is
+	// the rule that a chunk follows: one pass for each value of each tag key
+	// that a sliced scope declares, and one pass for each unsliced scope whose
+	// match prefix a tag starts with.
 	Tags []Tag
 
 	// Entities are the names of the things the claim is about, which mnemonic
@@ -239,15 +238,21 @@ func (e *Engine) DeleteFact(ctx context.Context, p Partition, id FactID) error {
 
 // WriteFact writes a fact that an application composed.
 //
-// The fact is written one time for each scope that its tags select, and one
-// time for the global scope. Each row belongs to one scope, carries the tags of
-// that pass, and enters consolidation the way a fact that extraction wrote
-// does. `partitioning.md` gives the rule that decides the passes and the tags.
+// The fact is written one time for each pass that its tags select. Each row
+// belongs to one scope, carries the tags of that pass, and enters consolidation
+// the way a fact that extraction wrote does. `partitioning.md` gives the rule
+// that decides the passes and the tags.
 //
-// A scope that is not enabled gets no row. A fact that no enabled scope selects
-// is not written, and the call returns [ErrScopeDisabled]: the global scope
-// selects every fact, so this is a fact of a partition whose global scope is
-// off, and whose tags select no other scope that is on.
+// A fact that no pass selects is written one time, under no scope, with the
+// tags it was given. A recall returns it like any other fact, and consolidation
+// never reads it: an observation is written from the facts of one scope, and
+// this fact belongs to none. A scope that is not enabled selects no pass, and a
+// partition that holds no scope at all selects none either, so a fact written
+// into such a partition is kept in the same way.
+//
+// What an application states is therefore kept as it stated it. Whether any
+// scope distills it is a question for the configuration of the partition, and
+// it is answered after the fact is written rather than instead of writing it.
 //
 // It returns no identity. One call writes several facts, one for each pass, and
 // what names them afterwards is the tags they carry: a removal by tag reaches
@@ -257,11 +262,11 @@ func (e *Engine) DeleteFact(ctx context.Context, p Partition, id FactID) error {
 // cannot. An application that wants different words removes the fact and writes
 // another, which enters consolidation again.
 //
-// The fact is embedded in the call, with every embedder the engine holds, and
-// written with those vectors, so a recall reads it by meaning as soon as the
-// call returns. A fact that cannot be embedded is not written, and the error of
-// the embedder is returned. An engine with no embedder writes the fact with no
-// vector, as extraction does.
+// The fact is embedded in the call, with every embedder the partition holds,
+// and written with those vectors, so a recall reads it by meaning as soon as
+// the call returns. A fact that cannot be embedded is not written, and the
+// error of the embedder is returned. A partition with no embedder writes the
+// fact with no vector, as extraction does.
 //
 // It returns [ErrNotFound], and writes nothing, when an identity in EntityIDs
 // is not an entity of the partition.
@@ -274,11 +279,6 @@ func (e *Engine) WriteFact(ctx context.Context, p Partition, f WrittenFact) erro
 		return fmt.Errorf("mnemonic: a fact of class %q, want %q or %q",
 			f.Class, ClassWorld, ClassExperience)
 	}
-	for _, t := range f.Tags {
-		if strings.HasPrefix(t.Key, SystemTagPrefix) {
-			return fmt.Errorf("%w: a tag key of %q", ErrReservedTag, t.Key)
-		}
-	}
 	at := f.ObservedAt
 	if at.IsZero() {
 		at = time.Now().UTC()
@@ -287,15 +287,12 @@ func (e *Engine) WriteFact(ctx context.Context, p Partition, f WrittenFact) erro
 
 	// The embedding is computed before the transaction opens, because it
 	// leaves the process and a transaction holds a store connection.
-	embeddings, err := e.embedWrittenFact(ctx, text)
+	embeddings, err := e.embedWrittenFact(ctx, store.Partition(p), text)
 	if err != nil {
 		return err
 	}
 
 	return translate(e.store.Write(ctx, store.Partition(p), func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
-			return err
-		}
 		// An identity the application names is written into the entity graph
 		// as it is, so each one has to be an entity of this partition. The
 		// store reads only the entities of the partition, and omits the rest.
@@ -308,6 +305,16 @@ func (e *Engine) WriteFact(ctx context.Context, p Partition, f WrittenFact) erro
 			if len(known) != len(ids) {
 				return store.ErrNotFound
 			}
+		}
+		// A partition that does not exist holds no scope, and so does one that
+		// an application has written no scope in. The two are read apart here,
+		// so a fact written into a partition key that is a mistake reports that
+		// rather than the scopes of the partition it named.
+		switch exists, err := tx.PartitionExists(ctx); {
+		case err != nil:
+			return err
+		case !exists:
+			return store.ErrNotFound
 		}
 		held, err := tx.Scopes(ctx)
 		if err != nil {
@@ -327,23 +334,30 @@ func (e *Engine) WriteFact(ctx context.Context, p Partition, f WrittenFact) erro
 		}
 		entities := resolved[0]
 
-		passes := set.Passes(tags)
-		if len(passes) == 0 {
-			return fmt.Errorf("%w: no enabled scope selects the fact", ErrScopeDisabled)
+		input := store.FactInput{
+			Text:       text,
+			Tokens:     cost,
+			Class:      store.Class(f.Class),
+			Origin:     store.OriginStated,
+			ObservedAt: at,
+			Period:     storeRange(f.Period),
+			Tags:       tags,
+			Entities:   entities,
+			Embeddings: embeddings,
 		}
+
+		// A fact that no pass selects is kept under no scope, with the tags it
+		// was given. Nothing distills it, and a recall reads it like any other.
+		passes := set.ConsolidationPasses(tags)
+		if len(passes) == 0 {
+			_, err := tx.PutFacts(ctx, 0, []store.FactInput{input})
+			return err
+		}
+
 		for _, pass := range passes {
-			_, err := tx.PutFacts(ctx, pass.Scope, []store.FactInput{{
-				Text:       text,
-				Tokens:     cost,
-				Class:      store.Class(f.Class),
-				Origin:     store.OriginStated,
-				ObservedAt: at,
-				Period:     storeRange(f.Period),
-				Tags:       set.Tags(tags, pass),
-				Entities:   entities,
-				Embeddings: embeddings,
-			}})
-			if err != nil {
+			scoped := input
+			scoped.Tags = set.Tags(tags, pass)
+			if _, err := tx.PutFacts(ctx, pass.Scope, []store.FactInput{scoped}); err != nil {
 				return err
 			}
 		}
@@ -352,15 +366,16 @@ func (e *Engine) WriteFact(ctx context.Context, p Partition, f WrittenFact) erro
 }
 
 // embedWrittenFact returns the embedding of the text of a written fact in each
-// format the engine writes: the active one, and the pending one where an
-// application is moving to a new format. It returns nothing for an engine with
-// no embedder.
-func (e *Engine) embedWrittenFact(ctx context.Context, text string) ([]store.Embedding, error) {
+// format the partition writes: the active one, and the pending one where an
+// application is moving to a new format. It returns nothing for a partition
+// with no embedder.
+func (e *Engine) embedWrittenFact(ctx context.Context, p store.Partition, text string) ([]store.Embedding, error) {
+	set, err := e.embedderSet(ctx, p)
+	if err != nil {
+		return nil, err
+	}
 	var out []store.Embedding
-	for _, em := range []embedding.Embedder{e.embedder, e.pending} {
-		if em == nil {
-			continue
-		}
+	for _, em := range set.All() {
 		got, err := embed.Texts(ctx, em, []string{text}, 1)
 		if err != nil {
 			return nil, fmt.Errorf("mnemonic: embed a written fact: %w", err)

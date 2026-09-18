@@ -110,11 +110,11 @@ func TestAWrittenFactLandsInEveryScopeItsTagsName(t *testing.T) {
 		t.Fatalf("WriteFact() = %v", err)
 	}
 
-	// One row for each value of each scope key, and one for the global scope.
+	// One row for each value of each scope key, and one for the unsliced scope.
 	held := factsIn(t, s)
 	if len(held) != 4 {
 		t.Fatalf("WriteFact() wrote %d facts, want one for each of user:bob, "+
-			"team:engineering, team:ui and the global scope", len(held))
+			"team:engineering, team:ui and the unsliced scope", len(held))
 	}
 	for _, f := range held {
 		if f.Origin != store.OriginStated {
@@ -131,17 +131,17 @@ func TestAWrittenFactLandsInEveryScopeItsTagsName(t *testing.T) {
 		}
 	}
 
-	// The tag of each pass is on its row: the global row carries the scope tag,
-	// and the two team rows carry one team tag each. Every row keeps the tags
-	// that name no scope.
-	var global, single int
+	// The tag of each pass is on its row: the unsliced row carries the tag of
+	// its scope, and the two team rows carry one team tag each. Every row keeps
+	// the tags that name no scope.
+	var unsliced, single int
 	teams := map[string]bool{}
 	for _, f := range held {
 		var team, center int
 		for _, tag := range f.Tags {
 			switch {
-			case tag.Key == store.ScopeTagKey:
-				global++
+			case tag.Key == allScopeKey:
+				unsliced++
 			case tag.Key == "team":
 				team++
 			case tag.Key == "cost-center":
@@ -160,8 +160,8 @@ func TestAWrittenFactLandsInEveryScopeItsTagsName(t *testing.T) {
 			t.Errorf("a fact carries %d cost-center tags, want the one it was given", center)
 		}
 	}
-	if global != 1 {
-		t.Errorf("%d facts carry the scope tag, want the one of the global scope", global)
+	if unsliced != 1 {
+		t.Errorf("%d facts carry the scope tag, want the one of the unsliced scope", unsliced)
 	}
 	if single != 2 || !teams["engineering"] || !teams["ui"] {
 		t.Errorf("%d facts carry one team tag, covering %v, want two covering both values",
@@ -187,11 +187,12 @@ func TestAWrittenFactIsRefusedWithoutTextOrClass(t *testing.T) {
 	}); err == nil {
 		t.Error("a fact of no class = nil, want an error")
 	}
+	// No tag key is reserved, so a key of any shape is written and matched.
 	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
 		Text: "something", Class: mnemonic.ClassWorld,
-		Tags: []mnemonic.Tag{{Key: "$$scope", Value: "global"}},
-	}); err == nil {
-		t.Error("a fact of a reserved tag = nil, want an error")
+		Tags: []mnemonic.Tag{{Key: "$$scope", Value: "all"}},
+	}); err != nil {
+		t.Errorf("a fact of the tag key %q = %v, want it written", "$$scope", err)
 	}
 }
 
@@ -252,14 +253,14 @@ func TestAListOfFactsPagesFiltersAndSearches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	var global store.ScopeID
+	var scope store.ScopeID
 	if held, err := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{}); err != nil {
 		t.Fatalf("Scopes() = %v", err)
 	} else {
-		global = store.ScopeID(held.Records[0].ID)
+		scope = store.ScopeID(held.Records[0].ID)
 	}
-	inferred := factOfChunk(t, s, doc, global, "Bob works on localization")
-	merged := factOfChunk(t, s, doc, global, "Bob works on something")
+	inferred := factOfChunk(t, s, doc, scope, "Bob works on localization")
+	merged := factOfChunk(t, s, doc, scope, "Bob works on something")
 	markMerged(t, s, merged, inferred)
 
 	// Every fact of the partition, whatever state it is in.
@@ -438,5 +439,73 @@ func TestAWrittenFactIsEmbeddedInTheCall(t *testing.T) {
 	}
 	if got := count(t, down, `SELECT count(*) FROM facts`); got != 0 {
 		t.Errorf("%d facts written with an embedder that is down, want none", got)
+	}
+}
+
+// A fact that no scope takes is kept as it was stated. What an application says
+// to remember is remembered, and whether any scope distills it is a question
+// for the configuration of the partition.
+func TestAWrittenFactThatNoScopeTakesIsKept(t *testing.T) {
+	s := open(t)
+	e := newBareEngine(t, s)
+
+	// The partition declares one sliced scope and nothing else, so a fact that
+	// holds no tag of its key selects no pass.
+	if err := e.CreatePartition(t.Context(), "tenant"); err != nil {
+		t.Fatalf("CreatePartition() = %v", err)
+	}
+	if _, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{
+		Name: "per user",
+		Kind: mnemonic.ScopeSliced,
+		Key:  "user",
+	}); err != nil {
+		t.Fatalf("CreateScope() = %v", err)
+	}
+
+	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+		Text:     "The LP-400 is rated for 5000 labels a day",
+		Class:    mnemonic.ClassWorld,
+		Tags:     []mnemonic.Tag{{Key: "product", Value: "LP-400"}},
+		Entities: []string{"LP-400"},
+	}); err != nil {
+		t.Fatalf("WriteFact() = %v", err)
+	}
+
+	// One row, under no scope, with the tags it was given.
+	if got := count(t, s, `SELECT count(*) FROM facts`); got != 1 {
+		t.Fatalf("%d facts were written, want one", got)
+	}
+	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id IS NULL AND scope_tag_key = ''`); got != 1 {
+		t.Errorf("%d facts of no scope, want the one that was written", got)
+	}
+	if got := count(t, s,
+		`SELECT count(*) FROM fact_tags WHERE key = 'product' AND value = 'LP-400'`); got != 1 {
+		t.Errorf("%d facts carry the tag they were given, want one", got)
+	}
+
+	// A recall reads it like any other fact.
+	got, err := e.Recall(t.Context(), "tenant", mnemonic.RecallQuery{
+		Query:  "labels a day",
+		Types:  []mnemonic.RecordType{mnemonic.RecordFact},
+		Budget: 500,
+	})
+	if err != nil {
+		t.Fatalf("Recall() = %v", err)
+	}
+	if !holdsText(recalled(got), "The LP-400 is rated for 5000 labels a day") {
+		t.Errorf("a recall returned %v, want the fact that no scope took", recalled(got))
+	}
+
+	// Consolidation never reads it: an observation is written from the facts of
+	// one scope, and this fact belongs to none.
+	if got := count(t, s, `SELECT count(*) FROM facts
+		WHERE scope_id IS NOT NULL AND consolidated_at IS NULL`); got != 0 {
+		t.Errorf("%d facts of a scope wait for consolidation, want none", got)
+	}
+	if err := e.PlanConsolidation(t.Context()); err != nil {
+		t.Fatalf("PlanConsolidation() = %v", err)
+	}
+	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'consolidate'`); got != 0 {
+		t.Errorf("%d consolidation jobs were queued, want none", got)
 	}
 }

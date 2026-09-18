@@ -14,11 +14,9 @@ import (
 // returns the chunk and its document.
 func indexedChunk(t *testing.T, s *Store, text string, at time.Time, vector []float32, tags ...store.Tag) (store.ChunkID, store.DocumentID) {
 	t.Helper()
+	createPartition(t, s, "tenant")
 	var document store.DocumentID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
-			return err
-		}
 		var err error
 		document, err = tx.PutDocument(ctx, store.DocumentInput{Time: at, Tags: tags})
 		if err != nil {
@@ -194,7 +192,7 @@ func TestTheIndexFollowsTheRecordsItHolds(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "Bob", Text: "Bob lives in Lisbon.", Facts: facts, Tokens: 8,
 		})
 		if err != nil {
@@ -246,7 +244,7 @@ func TestTheCountOfIndexRecordsFollowsTheRecords(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Class: store.ClassWorld,
+			Scope: pass.Scope, ScopeTag: allTag, Class: store.ClassWorld,
 			Topic: "Bob", Text: "Bob lives in Lisbon.", Facts: facts, Tokens: 8,
 		})
 		return err

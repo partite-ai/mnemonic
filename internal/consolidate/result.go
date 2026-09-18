@@ -154,8 +154,9 @@ func (c *Result) add(o Result) {
 	c.Oversized += o.Oversized
 }
 
-// ErrNoModel reports a pass on an engine that was given no model to run it
-// with. The engine above states that as an error of its own.
+// ErrNoModel reports a pass on an engine that has no model to run it with: one
+// whose config named no model provider, or whose provider answered a selection
+// with none. The engine above states that as an error of its own.
 var ErrNoModel = errors.New("consolidate: no model")
 
 // counts returns what a pass did, as a store records it.

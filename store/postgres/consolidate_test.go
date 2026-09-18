@@ -172,7 +172,7 @@ func TestConsolidationWritesObservationsAndMarksTheFacts(t *testing.T) {
 		{Text: "Bob works at Figma", Class: "world", Entities: []string{"Bob", "Figma"}},
 	})
 	c := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
@@ -206,10 +206,13 @@ func TestConsolidationShowsTheObservationsThatTheFactsRecall(t *testing.T) {
 		{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob", "Lisbon"}},
 	})
 	first := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(first))
+	e := consolidating(t, s, consolidatesWith(first))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
+	// The pool of this engine would claim the pass that the engine below
+	// queues, so it closes before that engine runs.
+	e.Close(false)
 
 	// A second fact about Lisbon arrives. Its recall returns the observation
 	// that the first pass wrote, and the call updates it.
@@ -224,7 +227,7 @@ func TestConsolidationShowsTheObservationsThatTheFactsRecall(t *testing.T) {
 		return actionsOut{Dispositions: writes(a.Observations()[0],
 			"Bob moved to Lisbon in March 2025.", []string{a.Facts()[0]})}, nil
 	}}
-	e2 := consolidating(t, s, mnemonic.WithConsolidationModel(second))
+	e2 := consolidating(t, s, consolidatesWith(second))
 	got, err := e2.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -252,7 +255,7 @@ func TestACreateThatRepeatsAnObservationIsDropped(t *testing.T) {
 	s := withFacts(t, []factOut{
 		{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
 	})
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(&fakeModel{answer: createEach}))
+	e := consolidating(t, s, consolidatesWith(&fakeModel{answer: createEach}))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -268,7 +271,7 @@ func TestACreateThatRepeatsAnObservationIsDropped(t *testing.T) {
 		return actionsOut{Dispositions: opens("CREATED-1", "",
 			observationText(a.Input, a.Observations()[0]), []string{a.Facts()[0]})}, nil
 	}}
-	e2 := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e2 := consolidating(t, s, consolidatesWith(c))
 	got, err := e2.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -303,7 +306,7 @@ func TestARefusedBatchLeavesThePendingSetWhole(t *testing.T) {
 		{Text: "Bob prefers morning meetings", Class: "world", Entities: []string{"Bob"}},
 	})
 	c := &fakeModel{answer: refusing("will not read")}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
@@ -369,7 +372,7 @@ func fourFacts(t *testing.T, opts ...mnemonic.Option) []*ask {
 		{Text: "Bob keeps bees", Class: "world", Entities: []string{"Bob"}},
 	})
 	c := &fakeModel{answer: createEach}
-	e := consolidating(t, s, append(opts, mnemonic.WithConsolidationModel(c))...)
+	e := consolidating(t, s, append(opts, consolidatesWith(c))...)
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -426,10 +429,13 @@ func TestAnObservationTwoFactsRecallIsReadOneTime(t *testing.T) {
 		{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
 	})
 	first := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(first))
+	e := consolidating(t, s, consolidatesWith(first))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
+	// The pool of this engine would claim the pass that the engine below
+	// queues, so it closes before that engine runs.
+	e.Close(false)
 
 	// Two more facts about Lisbon, whose recalls both return that observation.
 	runExtraction(t, s, extracting(
@@ -438,7 +444,7 @@ func TestAnObservationTwoFactsRecallIsReadOneTime(t *testing.T) {
 	), mnemonic.DocumentInput{Time: time.Now()}, "another turn")
 
 	second := &fakeModel{}
-	e2 := consolidating(t, s, mnemonic.WithConsolidationModel(second))
+	e2 := consolidating(t, s, consolidatesWith(second))
 	if _, err := e2.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -472,7 +478,7 @@ func TestAFactTheAnswerPassedOverIsReadAgain(t *testing.T) {
 		return actionsOut{Dispositions: opens("CREATED-1", "Bob",
 			factText(a.Input, a.Facts()[0])+".", []string{a.Facts()[0]})}, nil
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(first))
+	e := consolidating(t, s, consolidatesWith(first))
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -503,7 +509,7 @@ func TestAPageThatPlacesNothingEndsThePass(t *testing.T) {
 		{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
 	})
 	c := &fakeModel{}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -530,7 +536,7 @@ func TestARebuildWritesAnObservationAgainFromTheFactsThatRemain(t *testing.T) {
 		return actionsOut{Dispositions: opens("CREATED-1", "Bob",
 			"Bob lives in Lisbon and works at Figma.", keys)}, nil
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -590,7 +596,7 @@ func TestARebuildThatWritesSeveralObservationsSplitsTheOne(t *testing.T) {
 		return actionsOut{Dispositions: opens("CREATED-1", "Bob",
 			"Bob lives in Lisbon, works at Figma and plays the cello.", keys)}, nil
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -651,7 +657,7 @@ func TestAnObservationThatLostItsLastFactIsArchived(t *testing.T) {
 		{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
 	})
 	c := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -726,7 +732,7 @@ func TestANearDuplicateGoesToASecondCallAndIsFoldedIn(t *testing.T) {
 	), mnemonic.DocumentInput{Time: time.Now()}, "a turn", em)
 
 	c := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c), em)
+	e := consolidating(t, s, consolidatesWith(c), em)
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -751,7 +757,7 @@ func TestANearDuplicateGoesToASecondCallAndIsFoldedIn(t *testing.T) {
 	}
 	// The extraction above opened a claimant of its own, so the pass runs on
 	// an engine that is the newest one and can claim the work it queues.
-	e = consolidating(t, s, mnemonic.WithConsolidationModel(c), em)
+	e = consolidating(t, s, consolidatesWith(c), em)
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -776,7 +782,7 @@ func TestTheGroupsOfOnePageRunTogether(t *testing.T) {
 		{Text: "I booked the flight for Bob", Class: "experience", Entities: []string{"Bob"}},
 	})
 	c := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
@@ -808,7 +814,7 @@ func TestAnUpdateWidensThePeriodOfItsObservation(t *testing.T) {
 	), mnemonic.DocumentInput{Time: moved}, "a turn")
 
 	c := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -829,7 +835,7 @@ func TestAnUpdateWidensThePeriodOfItsObservation(t *testing.T) {
 	}
 	// The extraction above opened a claimant of its own, so the pass runs on
 	// an engine that is the newest one and can claim the work it queues.
-	e = consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e = consolidating(t, s, consolidatesWith(c))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -867,7 +873,7 @@ func TestAPassWritesAgainWhatLostAFactBeforeItPlacesNewOnes(t *testing.T) {
 		return actionsOut{Dispositions: opens("CREATED-1", "Bob",
 			"Bob lives in Lisbon and works at Figma.", keys)}, nil
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -906,7 +912,7 @@ func TestAPassWritesAgainWhatLostAFactBeforeItPlacesNewOnes(t *testing.T) {
 	}
 	// The extraction above opened a claimant of its own, so the pass runs on
 	// an engine that is the newest one and can claim the work it queues.
-	e = consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e = consolidating(t, s, consolidatesWith(c))
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -941,7 +947,7 @@ func TestAPassReportsWhatItWrote(t *testing.T) {
 	s := withFacts(t, sets...)
 
 	c := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -982,12 +988,12 @@ func TestTheEventsOfAnObservationReadBackOldestFirst(t *testing.T) {
 		facts, err = putFacts(ctx, tx, chunk, pass.Scope, []store.FactInput{
 			{Text: "Bob moved to Lisbon", Class: store.ClassWorld, Tokens: 4,
 				Origin: store.OriginStated, ObservedAt: newer,
-				Period: store.TimeRange{Start: older}, Tags: []store.Tag{globalTag}},
+				Period: store.TimeRange{Start: older}, Tags: []store.Tag{allTag}},
 			{Text: "Bob moved to Porto", Class: store.ClassWorld, Tokens: 4,
 				Origin: store.OriginStated, ObservedAt: older,
-				Period: store.TimeRange{Start: newer}, Tags: []store.Tag{globalTag}},
+				Period: store.TimeRange{Start: newer}, Tags: []store.Tag{allTag}},
 			{Text: "Bob speaks Portuguese", Class: store.ClassWorld, Tokens: 4,
-				Origin: store.OriginStated, ObservedAt: older, Tags: []store.Tag{globalTag}},
+				Origin: store.OriginStated, ObservedAt: older, Tags: []store.Tag{allTag}},
 		})
 		return err
 	}); err != nil {
@@ -998,7 +1004,7 @@ func TestTheEventsOfAnObservationReadBackOldestFirst(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
 		id, err = tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Topic: "where Bob lives",
+			Scope: pass.Scope, ScopeTag: allTag, Topic: "where Bob lives",
 			Text: "Bob lives in Porto.", Class: store.ClassWorld, Facts: facts, Tokens: 6,
 		})
 		return err
@@ -1061,12 +1067,12 @@ func TestARecallThatAsksForEventsPaysForThem(t *testing.T) {
 			{Text: "Bob moved to Lisbon in March 2025", Class: store.ClassWorld,
 				Origin: store.OriginStated, Tokens: 7, ObservedAt: time.Now(),
 				Period: store.TimeRange{Start: time.Date(2025, 3, 1, 0, 0, 0, 0, time.UTC)},
-				Tags:   []store.Tag{globalTag}},
+				Tags:   []store.Tag{allTag}},
 			// A recall leaves out an observation under a single fact, and this
 			// one holds at no particular time, so no timeline states it.
 			{Text: "Bob likes Lisbon", Class: store.ClassWorld,
 				Origin: store.OriginStated, Tokens: 3, ObservedAt: time.Now(),
-				Tags: []store.Tag{globalTag}},
+				Tags: []store.Tag{allTag}},
 		})
 		return err
 	}); err != nil {
@@ -1074,7 +1080,7 @@ func TestARecallThatAsksForEventsPaysForThem(t *testing.T) {
 	}
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		_, err := tx.CreateObservation(ctx, store.ObservationCreate{
-			Scope: pass.Scope, ScopeTag: globalTag, Topic: "where Bob lives",
+			Scope: pass.Scope, ScopeTag: allTag, Topic: "where Bob lives",
 			Text: "Bob lives in Lisbon.", Class: store.ClassWorld, Facts: facts, Tokens: 5,
 		})
 		return err
@@ -1143,7 +1149,7 @@ func TestAnObservationBornOverItsBudgetIsAskedAtOnce(t *testing.T) {
 			"Bob lives in Lisbon, where he keeps a flat, and works at Figma.",
 			keys)}, nil
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c), mnemonic.WithSplitBudget(5))
+	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1172,7 +1178,7 @@ func TestGrowingAnObservationPastTheBudgetAsksWhetherItSplits(t *testing.T) {
 			"Bob lives in Lisbon and works at Figma, where he has worked for years.",
 			[]string{a.Facts()[0]})}, nil
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c), mnemonic.WithSplitBudget(5))
+	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -1220,7 +1226,7 @@ func TestASplitCallTakesAnObservationApart(t *testing.T) {
 			},
 		}, nil
 	}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c), mnemonic.WithSplitBudget(5))
+	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -1264,10 +1270,10 @@ func TestABatchReadsTheVectorsTheFactsAlreadyHold(t *testing.T) {
 		var err error
 		ids, err = putFacts(ctx, tx, chunk, pass.Scope, []store.FactInput{
 			{Text: "Bob moved to Lisbon", Class: store.ClassWorld, Origin: store.OriginStated,
-				ObservedAt: time.Now(), Tags: []store.Tag{globalTag}, Tokens: 4,
+				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4,
 				Embeddings: []store.Embedding{{Format: format, Vector: []float32{1, 0, 0}}}},
 			{Text: "Bob works at Figma", Class: store.ClassWorld, Origin: store.OriginStated,
-				ObservedAt: time.Now(), Tags: []store.Tag{globalTag}, Tokens: 4},
+				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4},
 		})
 		return err
 	}); err != nil {
@@ -1314,7 +1320,7 @@ func TestEmbeddingsReturnsTheFormatAskedFor(t *testing.T) {
 		var err error
 		ids, err = putFacts(ctx, tx, chunk, pass.Scope, []store.FactInput{
 			{Text: "Bob moved to Lisbon", Class: store.ClassWorld, Origin: store.OriginStated,
-				ObservedAt: time.Now(), Tags: []store.Tag{globalTag}, Tokens: 4,
+				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4,
 				Embeddings: held},
 		})
 		return err
@@ -1356,12 +1362,12 @@ func TestEmbeddingsReturnsTheFormatAskedFor(t *testing.T) {
 	}
 }
 
-// rebuilt runs a pass over the global scope and returns how many observations
+// rebuilt runs a pass over the unsliced scope and returns how many observations
 // it wrote again. A pass writes again what lost a fact before it reads
 // anything else.
 func rebuilt(t *testing.T, s *Store, c *fakeModel) int {
 	t.Helper()
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -1381,6 +1387,7 @@ func consolidating(t *testing.T, s *Store, opts ...mnemonic.Option) *mnemonic.En
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	return e
 }
 
@@ -1404,7 +1411,7 @@ func TestASplitTheModelRefusesLeavesTheObservationAsItIs(t *testing.T) {
 			return nil, &provider.Refusal{Reason: "the content was refused"}
 		},
 	}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c), mnemonic.WithSplitBudget(5))
+	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -1465,7 +1472,7 @@ func TestTheSplitCallsOfAPassKeepToTheWidthOfAWave(t *testing.T) {
 			return nil, &provider.Refusal{Reason: "the content was refused"}
 		},
 	}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c), mnemonic.WithSplitBudget(5))
+	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1487,7 +1494,7 @@ func TestAComparisonTheModelRefusesLeavesTwoObservations(t *testing.T) {
 	), mnemonic.DocumentInput{Time: time.Now()}, "a turn", em)
 
 	c := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c), em)
+	e := consolidating(t, s, consolidatesWith(c), em)
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1503,7 +1510,7 @@ func TestAComparisonTheModelRefusesLeavesTwoObservations(t *testing.T) {
 	c.merge = func(*ask) (any, error) {
 		return nil, &provider.Refusal{Reason: "the content was refused"}
 	}
-	e = consolidating(t, s, mnemonic.WithConsolidationModel(c), em)
+	e = consolidating(t, s, consolidatesWith(c), em)
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -1552,7 +1559,7 @@ func TestAPassThatCannotEmbedAnObservationWritesNothing(t *testing.T) {
 	})
 	em := &haltingEmbedder{}
 	first := &fakeModel{answer: createEach}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(first),
+	e := consolidating(t, s, consolidatesWith(first),
 		mnemonic.WithEmbedder(em))
 	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -1576,7 +1583,7 @@ func TestAPassThatCannotEmbedAnObservationWritesNothing(t *testing.T) {
 		return actionsOut{Dispositions: writes(a.Observations()[0],
 			"Bob moved to Lisbon in March 2025.", []string{a.Facts()[0]})}, nil
 	}}
-	e2 := consolidating(t, s, mnemonic.WithConsolidationModel(second),
+	e2 := consolidating(t, s, consolidatesWith(second),
 		mnemonic.WithEmbedder(em))
 	if _, err := e2.Consolidate(t.Context(), "tenant"); !errors.Is(err, mnemonic.ErrPassFailed) {
 		t.Fatalf("Consolidate() = %v, want ErrPassFailed", err)
@@ -1642,7 +1649,7 @@ func TestASplitReturnsTheFactsItsPartsDidNotTake(t *testing.T) {
 			},
 		}, nil
 	}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c), mnemonic.WithSplitBudget(5))
+	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
 	got, err := e.Consolidate(t.Context(), "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
@@ -1685,7 +1692,7 @@ func TestConsolidateWaitsForThePassThatAlreadyHoldsTheGroup(t *testing.T) {
 		}
 		return createEach(a)
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c))
+	e := consolidating(t, s, consolidatesWith(c))
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -1756,7 +1763,7 @@ func TestTheRecallOfAPendingFactEmbedsNothing(t *testing.T) {
 		return actionsOut{Dispositions: opens("CREATED-1", "Bob",
 			"Bob lives in Lisbon and rents a flat there.", a.Facts())}, nil
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c), mnemonic.WithEmbedder(x))
+	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithEmbedder(x))
 	if _, err := e.ConsolidateScope(t.Context(), "tenant", mnemonic.ScopeID(pass.Scope)); err != nil {
 		t.Fatalf("ConsolidateScope() = %v", err)
 	}
@@ -1788,7 +1795,7 @@ func TestAWaveRunsTheBatchesOfAGroupTogether(t *testing.T) {
 		}
 		return createEach(a)
 	}}
-	e := consolidating(t, s, mnemonic.WithConsolidationModel(c),
+	e := consolidating(t, s, consolidatesWith(c),
 		mnemonic.WithConsolidationWaves(2), mnemonic.WithConsolidationBatch(1))
 
 	// Neither fact matched an observation, so the wave held both back and one

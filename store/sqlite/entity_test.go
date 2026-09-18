@@ -450,6 +450,19 @@ func TestWriteFactRefusesAnEntityOfAnotherPartition(t *testing.T) {
 	e := newEngine(t, s)
 	ctx := t.Context()
 
+	// A written fact needs a scope to hold it, and a new partition holds none.
+	for _, p := range []mnemonic.Partition{"alice", "bravo"} {
+		if err := e.CreatePartition(ctx, p); err != nil {
+			t.Fatalf("CreatePartition(%q) = %v", p, err)
+		}
+		if _, err := e.CreateScope(ctx, p, mnemonic.ScopeCreateInput{
+			Name: "All", Kind: mnemonic.ScopeUnsliced,
+			Key: allScopeKey, Value: allScopeValue,
+		}); err != nil {
+			t.Fatalf("CreateScope(%q) = %v", p, err)
+		}
+	}
+
 	write := func(p mnemonic.Partition, f mnemonic.WrittenFact) error {
 		f.Class = mnemonic.ClassWorld
 		return e.WriteFact(ctx, p, f)
@@ -512,7 +525,7 @@ func TestPutFactsRefusesAnEntityOfAnotherPartition(t *testing.T) {
 	entityIn := func(p store.Partition, name string) store.EntityID {
 		var id store.EntityID
 		if err := s.Write(ctx, p, func(ctx context.Context, tx store.WriteTx) error {
-			if err := tx.EnsurePartition(ctx); err != nil {
+			if err := tx.CreatePartition(ctx); err != nil {
 				return err
 			}
 			made, err := tx.CreateEntities(ctx, []store.NewEntity{{Name: name, Normalized: name}})
@@ -568,7 +581,7 @@ func TestTheEntityGraphReadsNothingOfAnotherPartition(t *testing.T) {
 
 	var alice, ada store.EntityID
 	if err := s.Write(ctx, "alice", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.EnsurePartition(ctx); err != nil {
+		if err := tx.CreatePartition(ctx); err != nil {
 			return err
 		}
 		made, err := tx.CreateEntities(ctx, []store.NewEntity{
@@ -585,7 +598,7 @@ func TestTheEntityGraphReadsNothingOfAnotherPartition(t *testing.T) {
 		t.Fatalf("write the graph of alice: %v", err)
 	}
 	if err := s.Write(ctx, "bravo", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.EnsurePartition(ctx)
+		return tx.CreatePartition(ctx)
 	}); err != nil {
 		t.Fatalf("create bravo: %v", err)
 	}

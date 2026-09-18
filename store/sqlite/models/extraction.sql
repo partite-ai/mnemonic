@@ -1,16 +1,24 @@
 -- name: InsertDocumentPendingExtraction
 -- Every chunk of one document waits for the extraction of each enabled scope
--- that selects the document. A scope selects a document if it is the global
--- scope, or if a tag of the document holds its key. A row that is there already
--- stands.
+-- that selects the document. A sliced scope selects a document that holds a tag
+-- with its key. An unsliced scope selects a document that holds a tag that
+-- starts with its match prefix, and one whose match prefix is empty selects
+-- every document. A row that is there already stands.
 INSERT INTO pending_extraction (chunk_id, scope_id, created_at)
 SELECT c.id, s.id, :created_at
 FROM documents d
-JOIN scopes s ON s.partition_id = d.partition_id AND s.enabled
+JOIN scopes s ON s.partition_id = d.partition_id AND s.extraction_enabled
 JOIN chunks c ON c.document_id = d.id
 WHERE d.id = :document_id
-  AND (s.key = :global_key
-       OR EXISTS (SELECT 1 FROM document_tags t WHERE t.document_id = d.id AND t.key = s.key))
+  AND CASE WHEN s.kind = :unsliced
+           THEN s.match_prefix = ''
+                OR EXISTS (SELECT 1 FROM document_tags t
+                           WHERE t.document_id = d.id
+                             AND substr(t.key || ':' || t.value, 1, length(s.match_prefix))
+                                 = s.match_prefix)
+           ELSE EXISTS (SELECT 1 FROM document_tags t
+                        WHERE t.document_id = d.id AND t.key = s.key)
+      END
 ON CONFLICT DO NOTHING;
 
 -- name: InsertBackfillPendingExtraction
@@ -26,9 +34,16 @@ JOIN documents d ON d.partition_id = s.partition_id
                 AND d.id > max(s.backfill_position, :after)
                 AND d.id <= s.ingest_watermark
 JOIN chunks c ON c.document_id = d.id
-WHERE s.id = :scope_id AND s.partition_id = :partition_id AND s.enabled
-  AND (s.key = :global_key
-       OR EXISTS (SELECT 1 FROM document_tags t WHERE t.document_id = d.id AND t.key = s.key))
+WHERE s.id = :scope_id AND s.partition_id = :partition_id AND s.extraction_enabled
+  AND CASE WHEN s.kind = :unsliced
+           THEN s.match_prefix = ''
+                OR EXISTS (SELECT 1 FROM document_tags t
+                           WHERE t.document_id = d.id
+                             AND substr(t.key || ':' || t.value, 1, length(s.match_prefix))
+                                 = s.match_prefix)
+           ELSE EXISTS (SELECT 1 FROM document_tags t
+                        WHERE t.document_id = d.id AND t.key = s.key)
+      END
 ON CONFLICT DO NOTHING;
 
 -- name: DeletePendingExtraction
@@ -74,12 +89,12 @@ WITH RECURSIVE
 calls AS MATERIALIZED (
     SELECT id AS scope_id,
            min(id) OVER (
-               PARTITION BY partition_id, extraction_instructions,
+               PARTITION BY partition_id, extraction_instructions, extraction_model,
                    CASE WHEN CAST(labels AS TEXT) IN ('', '[]', 'null') THEN ''
                         ELSE CAST(labels AS TEXT) END
            ) AS call_id
     FROM scopes
-    WHERE enabled
+    WHERE extraction_enabled
 ),
 waiting AS MATERIALIZED (
     SELECT p.chunk_id, p.scope_id, k.call_id, c.document_id, c.idx, c.tokens,
@@ -252,7 +267,7 @@ settled AS MATERIALIZED (
            ) AS read_at
     FROM extraction_conflict x
     JOIN facts f ON f.id = x.fact_id
-    JOIN scopes s ON s.id = f.scope_id AND s.enabled
+    JOIN scopes s ON s.id = f.scope_id AND s.extraction_enabled
     JOIN chunks c ON c.id = x.chunk_id
     JOIN documents d ON d.id = c.document_id
     WHERE x.job_id IS NULL
@@ -339,7 +354,7 @@ SELECT partition_id, partition_key, scope_id, scope_tag_key, scope_tag_value, cl
            f.scope_id AS scope_id, f.scope_tag_key AS scope_tag_key,
            f.scope_tag_value AS scope_tag_value, f.class AS class
     FROM facts f
-    JOIN scopes s ON s.id = f.scope_id AND s.enabled
+    JOIN scopes s ON s.id = f.scope_id AND s.consolidation_enabled
     JOIN partitions pt ON pt.id = f.partition_id
     WHERE f.consolidated_at IS NULL
       AND f.refused_reason IS NULL
@@ -348,7 +363,7 @@ SELECT partition_id, partition_key, scope_id, scope_tag_key, scope_tag_value, cl
     SELECT ob.partition_id, pt.key, ob.scope_id, ob.scope_tag_key,
            ob.scope_tag_value, ob.class
     FROM observations ob
-    JOIN scopes s ON s.id = ob.scope_id AND s.enabled
+    JOIN scopes s ON s.id = ob.scope_id AND s.consolidation_enabled
     JOIN partitions pt ON pt.id = ob.partition_id
     WHERE ob.removals <> 0
 )
@@ -363,7 +378,7 @@ SELECT partition_id, partition_key, scope_id, scope_tag_key, scope_tag_value, cl
            f.scope_id AS scope_id, f.scope_tag_key AS scope_tag_key,
            f.scope_tag_value AS scope_tag_value, f.class AS class
     FROM facts f
-    JOIN scopes s ON s.id = f.scope_id AND s.enabled
+    JOIN scopes s ON s.id = f.scope_id AND s.consolidation_enabled
     JOIN partitions pt ON pt.id = f.partition_id
     WHERE f.partition_id = :partition_id
       AND (:scope_id = 0 OR f.scope_id = :scope_id)
@@ -374,7 +389,7 @@ SELECT partition_id, partition_key, scope_id, scope_tag_key, scope_tag_value, cl
     SELECT ob.partition_id, pt.key, ob.scope_id, ob.scope_tag_key,
            ob.scope_tag_value, ob.class
     FROM observations ob
-    JOIN scopes s ON s.id = ob.scope_id AND s.enabled
+    JOIN scopes s ON s.id = ob.scope_id AND s.consolidation_enabled
     JOIN partitions pt ON pt.id = ob.partition_id
     WHERE ob.partition_id = :partition_id
       AND (:scope_id = 0 OR ob.scope_id = :scope_id)

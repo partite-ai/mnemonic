@@ -1,40 +1,40 @@
 -- name: SelectScopes
 -- The columns are named because the row holds the lexemes of the search as
 -- well, which nothing outside the search reads.
-SELECT id, partition_id, key, extraction_instructions, consolidation_instructions,
-       ingest_watermark, backfill_position, labels, name, description, enabled,
-       created_at, updated_at
+SELECT id, partition_id, kind, key, value, match_prefix, extraction_instructions,
+       consolidation_instructions, extraction_model, consolidation_model,
+       ingest_watermark, backfill_position, labels, name, description,
+       extraction_enabled, consolidation_enabled, created_at, updated_at
 FROM scopes WHERE partition_id = :partition_id ORDER BY id;
 
 -- name: SelectScope
-SELECT id, partition_id, key, extraction_instructions, consolidation_instructions,
-       ingest_watermark, backfill_position, labels, name, description, enabled,
-       created_at, updated_at
+SELECT id, partition_id, kind, key, value, match_prefix, extraction_instructions,
+       consolidation_instructions, extraction_model, consolidation_model,
+       ingest_watermark, backfill_position, labels, name, description,
+       extraction_enabled, consolidation_enabled, created_at, updated_at
 FROM scopes WHERE id = :scope_id AND partition_id = :partition_id;
 
--- name: EnsureScope
--- The global scope that every partition holds. It takes the name it is known
--- by, because a list of scopes shows it beside the ones an application wrote.
-INSERT INTO scopes (partition_id, key, name, created_at, updated_at)
-VALUES (:partition_id, :key, 'Global', :now, :now)
-ON CONFLICT (partition_id, key) DO NOTHING;
-
 -- name: InsertScope
-INSERT INTO scopes (partition_id, key, name, description,
-                    extraction_instructions, consolidation_instructions, labels,
-                    enabled, ingest_watermark, created_at, updated_at)
-VALUES (:partition_id, :key, :name, :description,
-        :extraction_instructions, :consolidation_instructions, :labels,
-        :enabled, :ingest_watermark, :created_at, :updated_at)
-RETURNING id, partition_id, key, extraction_instructions, consolidation_instructions,
-       ingest_watermark, backfill_position, labels, name, description, enabled,
-       created_at, updated_at;
+INSERT INTO scopes (partition_id, kind, key, value, match_prefix, name, description,
+                    extraction_instructions, consolidation_instructions,
+                    extraction_model, consolidation_model, labels,
+                    extraction_enabled, consolidation_enabled,
+                    ingest_watermark, created_at, updated_at)
+VALUES (:partition_id, :kind, :key, :value, :match_prefix, :name, :description,
+        :extraction_instructions, :consolidation_instructions,
+        :extraction_model, :consolidation_model, :labels,
+        :extraction_enabled, :consolidation_enabled,
+        :ingest_watermark, :created_at, :updated_at)
+RETURNING id, partition_id, kind, key, value, match_prefix, extraction_instructions,
+       consolidation_instructions, extraction_model, consolidation_model,
+       ingest_watermark, backfill_position, labels, name, description,
+       extraction_enabled, consolidation_enabled, created_at, updated_at;
 
 -- name: UpdateScope
 -- What an application writes on a scope. The fields it leaves out stay as they
--- are, and the key, the backfill and the time it was created are not here to
--- write: the model holds them immutable, so they are absent from the parameters
--- this takes.
+-- are, and the kind, the key, the value, the backfill and the time it was
+-- created are not here to write: the model holds them immutable, so they are
+-- absent from the parameters this takes.
 UPDATE scopes SET updated_at = :updated_at
 --when :name.IsSet
     , name = :name
@@ -51,13 +51,26 @@ UPDATE scopes SET updated_at = :updated_at
 --when :labels.IsSet
     , labels = :labels
 --endwhen
---when :enabled.IsSet
-    , enabled = :enabled
+--when :extraction_model.IsSet
+    , extraction_model = :extraction_model
+--endwhen
+--when :consolidation_model.IsSet
+    , consolidation_model = :consolidation_model
+--endwhen
+--when :match.IsSet
+    , match_prefix = :match
+--endwhen
+--when :extraction_enabled.IsSet
+    , extraction_enabled = :extraction_enabled
+--endwhen
+--when :consolidation_enabled.IsSet
+    , consolidation_enabled = :consolidation_enabled
 --endwhen
 WHERE id = :scope_id AND partition_id = :partition_id
-RETURNING id, partition_id, key, extraction_instructions, consolidation_instructions,
-       ingest_watermark, backfill_position, labels, name, description, enabled,
-       created_at, updated_at;
+RETURNING id, partition_id, kind, key, value, match_prefix, extraction_instructions,
+       consolidation_instructions, extraction_model, consolidation_model,
+       ingest_watermark, backfill_position, labels, name, description,
+       extraction_enabled, consolidation_enabled, created_at, updated_at;
 
 -- name: ListScopes
 -- One page of the scopes of a partition. The cursor of a row is the value the
@@ -65,8 +78,10 @@ RETURNING id, partition_id, key, extraction_instructions, consolidation_instruct
 -- query held any more: the window runs over the rows the filter allows, which
 -- the database reads before it takes the page.
 SELECT
-s.id, s.partition_id, s.key, s.extraction_instructions, s.consolidation_instructions,
-    s.ingest_watermark, s.backfill_position, s.labels, s.name, s.description, s.enabled,
+    s.id, s.partition_id, s.kind, s.key, s.value, s.match_prefix,
+    s.extraction_instructions, s.consolidation_instructions, s.ingest_watermark,
+    s.backfill_position, s.labels, s.name, s.description,
+    s.extraction_enabled, s.consolidation_enabled,
     s.created_at, s.updated_at,
     :sort! AS __cursor,
     lead(s.id) OVER (ORDER BY :sort! :order!) IS NULL AS __last
@@ -139,9 +154,10 @@ UPDATE scopes SET ingest_watermark = :watermark, backfill_position = 0
 WHERE id = :scope_id AND partition_id = :partition_id;
 
 -- name: CompleteBackfill
--- The backfill of an enabled scope has queued everything up to its watermark.
+-- The backfill of a scope that extracts has queued everything up to its
+-- watermark.
 UPDATE scopes SET backfill_position = ingest_watermark
-WHERE id = :scope_id AND partition_id = :partition_id AND enabled;
+WHERE id = :scope_id AND partition_id = :partition_id AND extraction_enabled;
 
 -- name: PSpace
 SELECT id FROM scopes WHERE search @@ :search ::tsquery;

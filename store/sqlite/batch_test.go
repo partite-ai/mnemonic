@@ -39,7 +39,7 @@ func batchingUnder(t *testing.T, s *Store, x model.Model, policy mnemonic.WorkFa
 	t.Helper()
 	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s, append([]mnemonic.Option{
-		mnemonic.WithExtractionModel(x),
+		extractsWith(x),
 		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkFailurePolicy(policy),
 		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }),
@@ -48,6 +48,7 @@ func batchingUnder(t *testing.T, s *Store, x model.Model, policy mnemonic.WorkFa
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	return e, <-queue, func(d mnemonic.DocumentInput, text string) {
 		t.Helper()
 		if _, err := e.Ingest(t.Context(), "tenant", d, strings.NewReader(text)); err != nil {
@@ -164,11 +165,11 @@ func TestClearScopeRemovesTheExtractionOfTheScopeThatHasNotRun(t *testing.T) {
 		t.Errorf("%d chunks wait for the cleared scope, want none", got)
 	}
 	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'extract'`); got != 1 {
-		t.Errorf("%d extraction jobs, want the one of the global scope", got)
+		t.Errorf("%d extraction jobs, want the one of the unsliced scope", got)
 	}
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction
 		WHERE scope_id <> ? AND job_id IS NOT NULL`, int64(user.ID)); got != 1 {
-		t.Errorf("%d chunks of the global scope held by a job, want the one planned", got)
+		t.Errorf("%d chunks of the unsliced scope held by a job, want the one planned", got)
 	}
 
 	extracted(t, e, q)
@@ -176,7 +177,7 @@ func TestClearScopeRemovesTheExtractionOfTheScopeThatHasNotRun(t *testing.T) {
 		t.Errorf("%d facts of the cleared scope, want none from work planned before the clear", got)
 	}
 	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id <> ?`, int64(user.ID)); got != 1 {
-		t.Errorf("%d facts of the global scope, want the one its job wrote", got)
+		t.Errorf("%d facts of the unsliced scope, want the one its job wrote", got)
 	}
 }
 
@@ -206,7 +207,7 @@ func TestClearScopeReturnsTheChunksOfAJobItSharedToThePendingSet(t *testing.T) {
 		t.Errorf("%d extraction jobs, want the shared job gone", got)
 	}
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction WHERE job_id IS NULL`); got != 1 {
-		t.Errorf("%d chunks wait in the pending set, want the one of the global scope", got)
+		t.Errorf("%d chunks wait in the pending set, want the one of the unsliced scope", got)
 	}
 
 	if got := extracted(t, e, q); got != 1 {
@@ -216,7 +217,7 @@ func TestClearScopeReturnsTheChunksOfAJobItSharedToThePendingSet(t *testing.T) {
 		t.Errorf("%d facts of the cleared scope, want none", got)
 	}
 	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id <> ?`, int64(user.ID)); got != 1 {
-		t.Errorf("%d facts of the global scope, want the one its work wrote", got)
+		t.Errorf("%d facts of the unsliced scope, want the one its work wrote", got)
 	}
 }
 
@@ -258,7 +259,7 @@ func TestAJobRunningAtAClearWritesNothing(t *testing.T) {
 		t.Errorf("%d facts of the cleared scope, want none from a job whose claim the clear took", got)
 	}
 	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id <> ?`, int64(user.ID)); got != 1 {
-		t.Errorf("%d facts of the global scope, want the one its job wrote", got)
+		t.Errorf("%d facts of the unsliced scope, want the one its job wrote", got)
 	}
 }
 

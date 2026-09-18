@@ -242,6 +242,7 @@ func TestAReleasedPlanningIsTakenAgain(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 	q := <-queue
 	planning := mnemonic.WorkFilter{Types: []mnemonic.WorkType{mnemonic.WorkTypePlanExtraction}}
 
@@ -333,7 +334,7 @@ func TestTheEngineRunsItsPlanningOnATick(t *testing.T) {
 	x := extracting(factOut{Text: "Bob moved to Lisbon", Class: "world"})
 	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s,
-		mnemonic.WithExtractionModel(x),
+		extractsWith(x),
 		mnemonic.WithExtractionSweep(mnemonic.Schedule{Every: time.Second}),
 		mnemonic.WithWorkFailurePolicy(quiet),
 		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
@@ -341,6 +342,7 @@ func TestTheEngineRunsItsPlanningOnATick(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to Lisbon.")); err != nil {
@@ -377,6 +379,7 @@ func TestAnEngineWithNoSweepsDeclaresNoSchedule(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 
 	if _, err := (<-queue).TakeWork(t.Context(), 4, mnemonic.WorkFilter{}); err != nil {
 		t.Fatalf("TakeWork() = %v", err)
@@ -394,7 +397,7 @@ func TestThePlanningOfConsolidationQueuesAPassForEachGroupOfAScope(t *testing.T)
 		{Text: "Bob moved to Lisbon", Class: "world"},
 		{Text: "the user asked about Lisbon", Class: "experience"},
 	})
-	e := newEngine(t, s, mnemonic.WithConsolidationModel(&fakeModel{answer: createEach}),
+	e := newEngine(t, s, consolidatesWith(&fakeModel{answer: createEach}),
 		mnemonic.WithoutSweeps())
 
 	if err := e.PlanConsolidation(t.Context()); err != nil {
@@ -415,7 +418,7 @@ func TestThePlanningOfConsolidationQueuesAPassForEachScope(t *testing.T) {
 	c := &fakeModel{answer: createEach}
 	// The planning queues the passes and runs none of them, so this engine
 	// takes no work: the claim below is what runs the one it queued.
-	e := newEngine(t, s, mnemonic.WithConsolidationModel(c), mnemonic.WithoutSweeps())
+	e := newEngine(t, s, consolidatesWith(c), mnemonic.WithoutSweeps())
 
 	if err := e.PlanConsolidation(t.Context()); err != nil {
 		t.Fatalf("PlanConsolidation() = %v", err)
@@ -434,7 +437,7 @@ func TestThePlanningOfConsolidationQueuesAPassForEachScope(t *testing.T) {
 	// The job runs the pass of its scope.
 	queue := make(chan mnemonic.WorkQueue, 1)
 	worker, err := mnemonic.New(s,
-		mnemonic.WithConsolidationModel(c),
+		consolidatesWith(c),
 		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkFailurePolicy(quiet),
 		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
@@ -442,6 +445,7 @@ func TestThePlanningOfConsolidationQueuesAPassForEachScope(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { worker.Close(false) })
+	prepare(t, worker)
 	items, err := (<-queue).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
 		Types: []mnemonic.WorkType{mnemonic.WorkTypeConsolidate},
 	})
@@ -474,7 +478,7 @@ func TestTheQueueHoldsOnePassForAScope(t *testing.T) {
 		{Text: "Bob moved to Lisbon", Class: "world"},
 	})
 	c := &fakeModel{answer: createEach}
-	e := newEngine(t, s, mnemonic.WithConsolidationModel(c), mnemonic.WithoutSweeps())
+	e := newEngine(t, s, consolidatesWith(c), mnemonic.WithoutSweeps())
 
 	// Two rounds of planning write one pass for the scope that has facts: the
 	// queue holds one for a scope, and that is what keeps one pass running.

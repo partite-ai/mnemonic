@@ -106,13 +106,14 @@ func TestACloseThatDoesNotWaitGivesTheWorkBack(t *testing.T) {
 	m := newHeldModel(false)
 	var f failures
 	e, err := mnemonic.New(s,
-		mnemonic.WithExtractionModel(m),
+		extractsWith(m),
 		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkers(1),
 		mnemonic.WithWorkFailurePolicy(f.policy))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
+	prepare(t, e)
 	ingestOne(t, e, "Bob moved to Lisbon.")
 	m.wait(t)
 
@@ -139,13 +140,14 @@ func TestWorkThatOutlivesACloseCommitsNothing(t *testing.T) {
 	var f failures
 	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s,
-		mnemonic.WithExtractionModel(m),
+		extractsWith(m),
 		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkFailurePolicy(f.policy),
 		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
+	prepare(t, e)
 	ingestOne(t, e, "Bob moved to Lisbon.")
 	q := <-queue
 	items, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{
@@ -187,13 +189,14 @@ func TestAGracefulCloseWaitsForTheWorkInFlight(t *testing.T) {
 	m := newHeldModel(false)
 	var f failures
 	e, err := mnemonic.New(s,
-		mnemonic.WithExtractionModel(m),
+		extractsWith(m),
 		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkers(2),
 		mnemonic.WithWorkFailurePolicy(f.policy))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
+	prepare(t, e)
 	ingestOne(t, e, "Bob moved to Lisbon.")
 	m.wait(t)
 

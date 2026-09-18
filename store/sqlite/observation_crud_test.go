@@ -12,7 +12,7 @@ import (
 	"github.com/partite-ai/mnemonic/store"
 )
 
-// observed writes one observation of the global scope, the way consolidation
+// observed writes one observation of the unsliced scope, the way consolidation
 // writes one.
 func observed(t *testing.T, s *Store, scope store.ScopeID, tag store.Tag, class store.Class,
 	topic, text string, facts []store.FactID) store.ObservationID {
@@ -43,15 +43,15 @@ func TestAListOfObservationsPagesFiltersAndSearches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scopes() = %v", err)
 	}
-	global := held.Records[0]
-	tag := store.Tag{Key: store.ScopeTagKey, Value: store.ScopeGlobal}
-	fact := factOfChunk(t, s, doc, store.ScopeID(global.ID), "Bob works on localization")
+	scope := held.Records[0]
+	tag := store.Tag{Key: allScopeKey, Value: allScopeValue}
+	fact := factOfChunk(t, s, doc, store.ScopeID(scope.ID), "Bob works on localization")
 
-	first := observed(t, s, store.ScopeID(global.ID), tag, store.ClassWorld, "Bob",
+	first := observed(t, s, store.ScopeID(scope.ID), tag, store.ClassWorld, "Bob",
 		"Bob works on localization", []store.FactID{fact})
-	observed(t, s, store.ScopeID(global.ID), tag, store.ClassWorld, "the release",
+	observed(t, s, store.ScopeID(scope.ID), tag, store.ClassWorld, "the release",
 		"The release went out in March", nil)
-	mine := observed(t, s, store.ScopeID(global.ID), tag, store.ClassExperience, "what I did",
+	mine := observed(t, s, store.ScopeID(scope.ID), tag, store.ClassExperience, "what I did",
 		"I read the release notes", nil)
 
 	all, err := e.Observations(t.Context(), "tenant", mnemonic.ObservationSearch{})
@@ -65,7 +65,7 @@ func TestAListOfObservationsPagesFiltersAndSearches(t *testing.T) {
 		t.Errorf("CountObservations() = %d, %v, want 3", n, err)
 	}
 	for _, o := range all.Records {
-		if o.Topic == "" || o.Text == "" || o.ScopeTag.Key != store.ScopeTagKey {
+		if o.Topic == "" || o.Text == "" || o.ScopeTag.Key != allScopeKey {
 			t.Errorf("observation = %+v, want its topic, its text and its scope tag", o)
 		}
 	}
@@ -119,7 +119,7 @@ func TestAListOfObservationsPagesFiltersAndSearches(t *testing.T) {
 	if got := narrow(func(f *mnemonic.ObservationSearch) {
 		f.Tag = optional.Of(mnemonic.Tag(tag))
 	}); len(got) != 3 {
-		t.Errorf("the observations of the global scope are %d, want all three", len(got))
+		t.Errorf("the observations of the unsliced scope are %d, want all three", len(got))
 	}
 	if got := narrow(func(f *mnemonic.ObservationSearch) {
 		f.Tag = optional.Of(mnemonic.Tag{Key: "user", Value: "bob"})
@@ -137,9 +137,9 @@ func TestAnObservationIsReadAndRemovedByIdentity(t *testing.T) {
 		t.Fatalf("Ingest() = %v", err)
 	}
 	held, _ := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{})
-	global := held.Records[0]
-	fact := factOfChunk(t, s, doc, store.ScopeID(global.ID), "Bob works on localization")
-	id := observed(t, s, store.ScopeID(global.ID), store.Tag{Key: store.ScopeTagKey, Value: store.ScopeGlobal},
+	scope := held.Records[0]
+	fact := factOfChunk(t, s, doc, store.ScopeID(scope.ID), "Bob works on localization")
+	id := observed(t, s, store.ScopeID(scope.ID), store.Tag{Key: allScopeKey, Value: allScopeValue},
 		store.ClassWorld, "Bob", "Bob works on localization", []store.FactID{fact})
 
 	got, err := e.Observation(t.Context(), "tenant", mnemonic.ObservationID(id))
@@ -175,10 +175,10 @@ func TestReconsolidateClearsTheObservationsAndMakesTheFactsPending(t *testing.T)
 		t.Fatalf("Ingest() = %v", err)
 	}
 	held, _ := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{})
-	global := held.Records[0]
-	read := factOfChunk(t, s, doc, store.ScopeID(global.ID), "Bob works on localization")
-	refused := factOfChunk(t, s, doc, store.ScopeID(global.ID), "something a model refused")
-	observed(t, s, store.ScopeID(global.ID), store.Tag{Key: store.ScopeTagKey, Value: store.ScopeGlobal},
+	scope := held.Records[0]
+	read := factOfChunk(t, s, doc, store.ScopeID(scope.ID), "Bob works on localization")
+	refused := factOfChunk(t, s, doc, store.ScopeID(scope.ID), "something a model refused")
+	observed(t, s, store.ScopeID(scope.ID), store.Tag{Key: allScopeKey, Value: allScopeValue},
 		store.ClassWorld, "Bob", "Bob works on localization", []store.FactID{read})
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		if err := tx.MarkConsolidated(ctx, []store.FactID{read}); err != nil {

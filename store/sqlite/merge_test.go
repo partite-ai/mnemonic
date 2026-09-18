@@ -135,7 +135,7 @@ func aConversationUnder(t *testing.T, x *windowExtractor, policy mnemonic.WorkFa
 	s := open(t)
 	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s, append([]mnemonic.Option{
-		mnemonic.WithExtractionModel(x),
+		extractsWith(x),
 		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkFailurePolicy(policy),
 		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }),
@@ -144,6 +144,7 @@ func aConversationUnder(t *testing.T, x *windowExtractor, policy mnemonic.WorkFa
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
+	prepare(t, e)
 
 	said := time.Date(2025, 3, 10, 12, 0, 0, 0, time.UTC)
 	at := 0
@@ -545,7 +546,7 @@ func TestClearScopeRemovesTheMergeJobsOfItsFacts(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		ids, err := putFacts(ctx, tx, chunk, pass.Scope, []store.FactInput{
 			{Text: "Bob moved to Lisbon", Class: store.ClassWorld, Origin: store.OriginStated,
-				ObservedAt: time.Now(), Tags: []store.Tag{globalTag}, Tokens: 4},
+				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4},
 		})
 		if err != nil {
 			return err
@@ -718,7 +719,7 @@ func TestTheSearchByMeaningReadsTheClassOfAnObservation(t *testing.T) {
 		} {
 			id, err := tx.CreateObservation(ctx, store.ObservationCreate{
 				Scope:      pass.Scope,
-				ScopeTag:   globalTag,
+				ScopeTag:   allTag,
 				Topic:      o.topic,
 				Text:       o.topic,
 				Class:      o.class,
@@ -743,7 +744,7 @@ func TestTheSearchByMeaningReadsTheClassOfAnObservation(t *testing.T) {
 		got, err = nearestRefs(ctx, tx, store.RecallFilter{
 			Types: []store.RecordType{store.RecordObservation},
 			Class: store.ClassWorld,
-			Tags:  []store.Tag{globalTag},
+			Tags:  []store.Tag{allTag},
 		}, store.Embedding{Format: format, Vector: vector}, 10)
 		return err
 	}); err != nil {
