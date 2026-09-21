@@ -347,7 +347,11 @@ func (q *generatedMemorySearchQueries) SearchMemoryBM25(ctx context.Context, wor
 	sqlText__ += vars__.CreatePlaceholder("limit", limit)
 	sqlText__ += " "
 	sqlText__ += ") "
-	sqlText__ += "SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id "
+	sqlText__ += "SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id, "
+	sqlText__ += "coalesce(w.score, 0) + "
+	sqlText__ += vars__.CreatePlaceholder("link_weight", linkWeight)
+	sqlText__ += " "
+	sqlText__ += "* coalesce(l.score, 0) AS score "
 	sqlText__ += "FROM (SELECT id, score FROM words WHERE score < 0) w "
 	sqlText__ += "FULL OUTER JOIN (SELECT id, score FROM linked WHERE score < 0) l ON l.id = w.id "
 	sqlText__ += "JOIN memory_search s ON s.id = coalesce(w.id, l.id) "
@@ -393,6 +397,9 @@ func (q *generatedMemorySearchQueries) SearchMemoryBM25(ctx context.Context, wor
 			case "record_id":
 				targets__[i__] = &result__.RecordID
 
+			case "score":
+				targets__[i__] = &result__.Score
+
 			default:
 				if !strings.HasPrefix(colName__, "$$") {
 					return nil, fmt.Errorf("unexpected column %s", colName__)
@@ -430,7 +437,11 @@ func (q *generatedMemorySearchQueries) SearchMemoryText(ctx context.Context, mat
 	}
 	_ = collectErr__
 
-	sqlText__ += "SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id "
+	sqlText__ += "SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id, "
+	sqlText__ += "ts_rank_cd( '{0, 0, 0.1, 1.0}' , s.search, ( "
+	sqlText__ += vars__.CreatePlaceholder("match", match)
+	sqlText__ += " "
+	sqlText__ += ") ::tsquery, 1) AS score "
 	sqlText__ += "FROM memory_search s "
 	sqlText__ += "WHERE s.search @@ ( "
 	sqlText__ += vars__.CreatePlaceholder("match", match)
@@ -494,6 +505,9 @@ func (q *generatedMemorySearchQueries) SearchMemoryText(ctx context.Context, mat
 
 			case "record_id":
 				targets__[i__] = &result__.RecordID
+
+			case "score":
+				targets__[i__] = &result__.Score
 
 			default:
 				if !strings.HasPrefix(colName__, "$$") {

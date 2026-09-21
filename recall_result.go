@@ -34,6 +34,12 @@ type Recall[T any] struct {
 	TextFound    int
 	MeaningFound int
 
+	// MinSimilarity is the floor the search over meaning applied: how near a
+	// record had to be to the query to come back from it. A MeaningFound of
+	// zero beside a query that was embedded says every record the store holds
+	// was further away than this.
+	MinSimilarity float64
+
 	// Dropped are the records the recall weighed and did not return, each with
 	// what the searches made of it. It is empty unless the caller asked for
 	// them with [WithDropped].
@@ -62,6 +68,10 @@ type Scored[T any] struct {
 	// and had no need to score anything.
 	Score float64
 	Ranks Ranks
+
+	// Scores are what each search measured about this record, before any of
+	// the weighing a recall does with it.
+	Scores Scores
 
 	// Tokens is what this record cost against the budget.
 	Tokens int
@@ -155,6 +165,22 @@ type Ranks struct {
 	// searches gave a chunk, so it can lift a chunk that a search found, and it
 	// brings no chunk into a recall.
 	Recent int
+}
+
+// Scores are what each search of one recall measured about one record, each on
+// its own scale. A zero is a search that did not return the record, which
+// [Ranks] tells apart from a search that returned it and measured zero.
+type Scores struct {
+	// Text is what the index over words ranked the record at. The two indexes
+	// do not agree: the built-in text search rises from zero, and BM25 falls
+	// below it. Read it against the other records of the same recall.
+	Text float64
+
+	// Meaning is how near the record is to the query, in cosine similarity
+	// from -1 to 1. It is what [RecallQuery.MinSimilarity] is measured
+	// against, so a record a recall passes over reads here as how far it fell
+	// short.
+	Meaning float64
 }
 
 // A Timing is where the time of a recall went. The parts under Total are the

@@ -70,7 +70,7 @@ func seededSearch(t *testing.T, s *Store, query string, seeds []store.RecordRef)
 		if err != nil {
 			return err
 		}
-		got, err = tx.SearchText(ctx, store.RecallFilter{}, query, entities, 20)
+		got, err = refsOf(tx.SearchText(ctx, store.RecallFilter{}, query, entities, 20))
 		return err
 	}); err != nil {
 		t.Fatalf("search: %v", err)
@@ -102,10 +102,19 @@ func seedEntities(ctx context.Context, tx store.ReadTx, seeds []store.RecordRef)
 	return out, nil
 }
 
+// refsOf reads the records one search returned, without what it measured.
+func refsOf(found []store.Found, err error) ([]store.RecordRef, error) {
+	out := make([]store.RecordRef, len(found))
+	for i, held := range found {
+		out[i] = held.Ref
+	}
+	return out, err
+}
+
 // nearestRefs runs a search by meaning with no seeds and returns what it found.
 func nearestRefs(ctx context.Context, tx store.ReadTx, f store.RecallFilter, e store.Embedding, limit int) ([]store.RecordRef, error) {
-	refs, _, err := tx.SearchEmbedding(ctx, f, e, limit, store.GraphSeeds{})
-	return refs, err
+	near, _, err := tx.SearchEmbedding(ctx, f, e, limit, store.GraphSeeds{})
+	return refsOf(near, err)
 }
 
 func search(t *testing.T, s *Store, fn func(context.Context, store.ReadTx) ([]store.RecordRef, error)) []store.RecordRef {
@@ -134,7 +143,7 @@ func TestTheTextArmFindsAFactByItsEntity(t *testing.T) {
 	s := open(t)
 	ids, _ := factFixture(t, s)
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}}, "Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}}, "Lisbon", nil, 10))
 	})
 	if !holds(got, ids["moved"]) || !holds(got, ids["job"]) {
 		t.Errorf("a search for Lisbon found %v, want both facts that name it", got)
@@ -149,19 +158,14 @@ func TestTheTextArmNarrowsByClassAndTag(t *testing.T) {
 	ids, _ := factFixture(t, s)
 
 	experience := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordFact}, Class: store.ClassExperience,
-		}, "Bob Kubernetes Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}, Class: store.ClassExperience}, "Bob Kubernetes Lisbon", nil, 10))
 	})
 	if !holds(experience, ids["upgraded"]) || holds(experience, ids["moved"]) {
 		t.Errorf("a search for experience found %v, want the agent's own fact alone", experience)
 	}
 
 	tagged := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordFact},
-			Tags:  []store.TagMatch{store.MatchTag("team", "eng")},
-		}, "Bob Kubernetes Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}, Tags: []store.TagMatch{store.MatchTag("team", "eng")}}, "Bob Kubernetes Lisbon", nil, 10))
 	})
 	if !holds(tagged, ids["upgraded"]) || holds(tagged, ids["moved"]) {
 		t.Errorf("a search for team:eng found %v, want the fact that carries it", tagged)
@@ -189,8 +193,7 @@ func TestAChunkIsAbsentFromTheSearchOverEntities(t *testing.T) {
 	factFixture(t, s)
 	// A chunk links to no entity, so the seeds reach none.
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordChunk}},
-			"nothing in any body", []store.EntityID{1}, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordChunk}}, "nothing in any body", []store.EntityID{1}, 10))
 	})
 	if len(got) != 0 {
 		t.Errorf("the search over entities returned %v for a chunk search, want none", got)

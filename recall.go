@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/partite-ai/optional"
+
 	"github.com/partite-ai/mnemonic/internal/recall"
 	"github.com/partite-ai/mnemonic/store"
 	"github.com/partite-ai/mnemonic/trace"
@@ -102,6 +104,42 @@ type RecallQuery struct {
 
 	// Budget is the number of tokens the result may cost.
 	Budget int
+
+	// ExcludeExternalID leaves out the chunks of the document that holds this
+	// external identity. It reaches chunks and no other kind, in the way
+	// Conversation does, and an empty string leaves out nothing.
+	//
+	// An application that reads a conversation to put it in a prompt uses it to
+	// leave out the turn it is answering, which is in that prompt already. The
+	// chunks are dropped before the budget is packed, so the budget is spent on
+	// what comes back.
+	ExcludeExternalID string
+
+	// MinSimilarity is how near a record must be to this query, in cosine
+	// similarity from -1 to 1, to come back from the search over meaning. A
+	// search that sets none takes what the engine was opened with, which is
+	// [DefaultMinSimilarity].
+	//
+	// Lower it to see what a store holds that a recall is passing over, and
+	// read [Recall.MinSimilarity] for the floor that was applied. A floor of -1
+	// leaves out nothing, and a floor of zero leaves out what points away from
+	// the query.
+	MinSimilarity optional.Optional[float64]
+
+	// OmitSources leaves out a record that another record in the same result
+	// was made from: a fact that a returned observation was consolidated from,
+	// and the chunk a returned fact was extracted from.
+	//
+	// The three kinds say the same thing at different distances from what was
+	// said, so a result holding all three spends the budget on one claim three
+	// times. Set it where the records go in a prompt. Leave it unset to read
+	// what the store holds, such as a list that walks from a summary to its
+	// sources.
+	//
+	// It reads what matched, not what the budget kept, so a chunk is left out
+	// because a fact of it matched even where that fact was dropped for a
+	// observation of its own.
+	OmitSources bool
 
 	// Timelines asks for the events under each observation the recall returns.
 	// They come back in [Memory.Timeline], oldest first, and they count
@@ -280,6 +318,7 @@ func (e *Engine) Recall(ctx context.Context, p Partition, q RecallQuery, opts ..
 		return out, e.turns(ctx, p, q, &out)
 	}
 
+	out.MinSimilarity = e.recall.Similar(q.MinSimilarity)
 	filter := store.RecallFilter{
 		Types:        sliceOf(q.Types, func(t RecordType) store.RecordType { return store.RecordType(t) }),
 		Tags:         storeMatches(q.Tags),
@@ -309,9 +348,10 @@ func (e *Engine) Recall(ctx context.Context, p Partition, q RecallQuery, opts ..
 	err = e.store.Read(ctx, store.Partition(p), func(ctx context.Context, tx store.ReadTx) error {
 		var err error
 		found, err = e.recall.Run(ctx, tx, recall.Query{
-			Words:  q.Query,
-			Vector: asked.Embedding,
-			Filter: filter,
+			Words:         q.Query,
+			Vector:        asked.Embedding,
+			Filter:        filter,
+			MinSimilarity: q.MinSimilarity,
 		})
 		if err != nil {
 			return err
@@ -319,6 +359,15 @@ func (e *Engine) Recall(ctx context.Context, p Partition, q RecallQuery, opts ..
 		out.Took.Meaning, out.Took.Text = found.Meaning, found.Text
 		out.MeaningFound, out.TextFound = found.MeaningFound, found.TextFound
 		out.Weighed = len(found.Hits)
+		if len(found.Hits) == 0 {
+			return nil
+		}
+
+		omit, err := omitted(ctx, tx, q, found.Hits)
+		if err != nil {
+			return err
+		}
+		found.Hits = withoutOmitted(found.Hits, omit)
 		if len(found.Hits) == 0 {
 			return nil
 		}
@@ -404,12 +453,19 @@ func (e *Engine) turns(ctx context.Context, p Partition, q RecallQuery, out *Rec
 	}
 	at := time.Now()
 	var costs []store.ChunkCost
+	var omit map[store.RecordRef]bool
 	if err := e.store.Read(ctx, store.Partition(p), func(ctx context.Context, tx store.ReadTx) error {
 		var err error
 		costs, err = tx.RecentChunks(ctx, store.ConversationID(q.Conversation), 0, store.RecallFilter{
 			Tags:       storeMatches(q.Tags),
 			TimeWindow: storeWindow(q.TimeWindow),
 		})
+		if err != nil {
+			return err
+		}
+		// Nothing here searches, so no fact and no observation is in the
+		// answer and only the excluded document leaves anything out.
+		omit, err = omitted(ctx, tx, q, nil)
 		return err
 	}); err != nil {
 		return translate(err)
@@ -421,10 +477,14 @@ func (e *Engine) turns(ctx context.Context, p Partition, q RecallQuery, out *Rec
 	refs := make([]store.RecordRef, 0, len(costs))
 	left := q.Budget
 	for _, cost := range costs {
+		ref := store.RecordRef{Type: store.RecordChunk, ID: int64(cost.ID)}
+		if omit[ref] {
+			continue
+		}
 		if cost.Tokens > left && len(refs) > 0 {
 			break
 		}
-		refs = append(refs, store.RecordRef{Type: store.RecordChunk, ID: int64(cost.ID)})
+		refs = append(refs, ref)
 		left -= cost.Tokens
 	}
 	if len(refs) == 0 {
@@ -484,6 +544,122 @@ func timelinesOf(ctx context.Context, tx store.ReadTx, q RecallQuery, hits []rec
 	timelines, err := tx.ObservationTimelines(ctx, ids)
 	trace.Add(ctx, "observations with events", len(timelines))
 	return timelines, err
+}
+
+// omitted are the records that a recall leaves out of what its searches found,
+// before the budget is packed, so the budget is spent on what comes back.
+//
+// Both reasons to leave a record out are read from what matched rather than
+// from what the budget kept: a chunk goes because a fact of it matched, whether
+// or not that fact is in the answer.
+func omitted(
+	ctx context.Context,
+	tx store.ReadTx,
+	q RecallQuery,
+	hits []recall.Hit,
+) (map[store.RecordRef]bool, error) {
+	if q.ExcludeExternalID == "" && !q.OmitSources {
+		return nil, nil
+	}
+	out := make(map[store.RecordRef]bool)
+
+	if q.OmitSources {
+		var factIDs []store.FactID
+		matched := make(map[store.RecordRef]bool, len(hits))
+		for _, hit := range hits {
+			matched[hit.Ref] = true
+			if hit.Ref.Type == store.RecordFact {
+				factIDs = append(factIDs, store.FactID(hit.Ref.ID))
+			}
+		}
+
+		if len(factIDs) > 0 {
+			// A fact that a matched observation was consolidated from says
+			// what that observation says, in the words of one of its sources.
+			observations, err := tx.ObservationsOfFacts(ctx, factIDs)
+			if err != nil {
+				return nil, err
+			}
+			for id, of := range observations {
+				for _, observation := range of {
+					ref := store.RecordRef{Type: store.RecordObservation, ID: int64(observation)}
+					if matched[ref] {
+						out[store.RecordRef{Type: store.RecordFact, ID: int64(id)}] = true
+						break
+					}
+				}
+			}
+
+			// The chunk a matched fact was extracted from says what the fact
+			// says, in the words it was said in.
+			facts, err := tx.Facts(ctx, factIDs)
+			if err != nil {
+				return nil, err
+			}
+			for _, fact := range facts {
+				if fact.Chunk != 0 {
+					out[store.RecordRef{Type: store.RecordChunk, ID: int64(fact.Chunk)}] = true
+				}
+			}
+		}
+	}
+
+	if q.ExcludeExternalID != "" {
+		chunks, err := chunksOfExternalID(ctx, tx, q.ExcludeExternalID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range chunks {
+			out[store.RecordRef{Type: store.RecordChunk, ID: int64(id)}] = true
+		}
+	}
+	return out, nil
+}
+
+// chunksOfExternalID are the chunks of the document that holds one external
+// identity, and none where the partition holds no such document.
+func chunksOfExternalID(ctx context.Context, tx store.ReadTx, externalID string) ([]store.ChunkID, error) {
+	document, err := tx.DocumentByExternalID(ctx, externalID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []store.ChunkID
+	var cursor string
+	for {
+		page, err := tx.Chunks(ctx, document.ID, store.ChunkSearch{Cursor: cursor, Limit: chunkPage})
+		if err != nil {
+			return nil, err
+		}
+		for _, chunk := range page.Records {
+			out = append(out, chunk.ID)
+		}
+		if page.Last || page.Cursor == "" {
+			return out, nil
+		}
+		cursor = page.Cursor
+	}
+}
+
+// chunkPage is how many chunks of one document are read at a time when finding
+// the ones to leave out. A conversation turn is one message, so it is well
+// under this.
+const chunkPage = 500
+
+// withoutOmitted are the hits that are not left out.
+func withoutOmitted(hits []recall.Hit, omit map[store.RecordRef]bool) []recall.Hit {
+	if len(omit) == 0 {
+		return hits
+	}
+	out := make([]recall.Hit, 0, len(hits))
+	for _, hit := range hits {
+		if !omit[hit.Ref] {
+			out = append(out, hit)
+		}
+	}
+	return out
 }
 
 // searches reports whether a recall of these types searches one of them. An

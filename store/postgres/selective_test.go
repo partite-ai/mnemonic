@@ -111,9 +111,7 @@ func TestSelectivityAppliesToFactsToo(t *testing.T) {
 	var got []store.RecordRef
 	if err := s.Read(t.Context(), "tenant", func(ctx context.Context, tx store.ReadTx) error {
 		var err error
-		got, err = tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordFact},
-		}, "anything at all", nil, 10)
+		got, err = refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}}, "anything at all", nil, 10))
 		return err
 	}); err != nil {
 		t.Fatalf("SearchText() = %v", err)

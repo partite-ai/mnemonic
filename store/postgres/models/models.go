@@ -280,6 +280,10 @@ type ScoredID struct {
 type MemoryHit struct {
 	Kind     string
 	RecordID int64
+
+	// Score is what the index ranked this record at. Its scale is the index's
+	// own: the built-in text search rises from zero and BM25 falls below it.
+	Score float64
 }
 
 type memorySearchQueries interface {

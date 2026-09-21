@@ -179,9 +179,7 @@ func TestPgTextSearchRemovesTheIndexOverTheLexemes(t *testing.T) {
 	// The lexemes are written again from the same expression the migration
 	// states, so a search by words finds what it found before.
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordFact},
-		}, "Kubernetes", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}}, "Kubernetes", nil, 10))
 	})
 	if len(got) != 1 || got[0].ID != int64(ids["upgraded"]) {
 		t.Errorf("a search after the lexemes were written again returned %v, want the fact %d",
@@ -300,9 +298,7 @@ func TestASearchUnderPgTextSearchFindsARecordByItsWords(t *testing.T) {
 	analyze(t, s)
 
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordFact},
-		}, "Kubernetes", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}}, "Kubernetes", nil, 10))
 	})
 	if len(got) != 1 {
 		t.Fatalf("SearchText() returned %d records, want the one that holds the word", len(got))
@@ -323,9 +319,7 @@ func TestASearchUnderPgTextSearchReturnsARecordThatOnlyLinksToAnEntity(t *testin
 	// The word is in one fact and the entity is in the other two, so a search
 	// for both returns all three.
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordFact},
-		}, "Kubernetes", []store.EntityID{ents["Bob"]}, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}}, "Kubernetes", []store.EntityID{ents["Bob"]}, 10))
 	})
 	if len(got) != 3 {
 		t.Fatalf("SearchText() returned %d records, want the one that holds the word"+
@@ -347,9 +341,7 @@ func TestAStoreWithoutTheExtensionFallsBack(t *testing.T) {
 		time.Date(2015, 3, 1, 0, 0, 0, 0, time.UTC), nil)
 	analyze(t, s)
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordChunk},
-		}, "Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordChunk}}, "Lisbon", nil, 10))
 	})
 	if len(got) != 1 {
 		t.Errorf("SearchText() returned %d records, want the one that holds the word", len(got))

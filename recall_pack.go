@@ -53,6 +53,10 @@ func scored(weighed []recall.Weighed, hits []recall.Hit, cands []recall.Candidat
 		out = append(out, Scored[Memory]{
 			Record: m, Score: w.Score, Tokens: w.Tokens,
 			Ranks: ranksOf(cands[w.At].Ranks, cands[w.At].Recent),
+			Scores: Scores{
+				Text:    hits[w.At].TextScore,
+				Meaning: hits[w.At].MeaningScore,
+			},
 		})
 	}
 	return out

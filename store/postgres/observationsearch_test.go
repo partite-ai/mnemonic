@@ -176,9 +176,7 @@ func TestTheSearchOverWordsLeavesOutAnObservationUnderOneFact(t *testing.T) {
 	_, pair := observationsUnderFacts(t, s)
 
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordObservation}, MinFacts: 2,
-		}, "Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordObservation}, MinFacts: 2}, "Lisbon", nil, 10))
 	})
 	if want := []int64{int64(pair)}; !slices.Equal(observationRefs(got), want) {
 		t.Errorf("the search over words found %v, want only the observation under two facts", got)

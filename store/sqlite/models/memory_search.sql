@@ -57,7 +57,8 @@ VALUES (:id, :body, :entities, :kind, :partition, '');
 --
 -- Every kind is ranked in the one order, so a chunk and a fact compete for a
 -- place as two facts do.
-SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id
+SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id,
+       bm25(memory_fts, 1.0, 0.1, 0.0, 0.0, 0.0) AS score
 FROM memory_fts f
 JOIN memory_search s ON s.id = f.rowid
 WHERE memory_fts MATCH :match AND s.partition = :partition_id

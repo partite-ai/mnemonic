@@ -10,7 +10,7 @@ type RecallReader interface {
 	// SearchText returns records that match the query text, best first. It
 	// reads the entities given beside the words of the query: what a record
 	// links to states what it is about, and one score holds both.
-	SearchText(ctx context.Context, f RecallFilter, query string, entities []EntityID, limit int) ([]RecordRef, error)
+	SearchText(ctx context.Context, f RecallFilter, query string, entities []EntityID, limit int) ([]Found, error)
 
 	// SearchEmbedding returns records nearest the embedding, nearest first. It
 	// compares an embedding only with another of the same format, so a
@@ -23,7 +23,7 @@ type RecallReader interface {
 	// seeds.Count records of seeds.Kind among the ones it returns, each entity
 	// one time. A fact links to its own entities, and an observation to the
 	// entities of the facts under it. The zero GraphSeeds returns none.
-	SearchEmbedding(ctx context.Context, f RecallFilter, e Embedding, limit int, seeds GraphSeeds) ([]RecordRef, []EntityID, error)
+	SearchEmbedding(ctx context.Context, f RecallFilter, e Embedding, limit int, seeds GraphSeeds) ([]Found, []EntityID, error)
 
 	// RankAttributes returns the rank attributes of each record named, and
 	// omits a reference it does not find. It reads no text. The format says
@@ -146,6 +146,25 @@ type RecallFilter struct {
 type RecordRef struct {
 	Type RecordType
 	ID   int64
+}
+
+// A Found is one record that a search returned, with what that search measured
+// about it.
+type Found struct {
+	Ref RecordRef
+
+	// Score is what the search measured, on its own scale.
+	//
+	// A search by meaning measures the cosine similarity of the two vectors,
+	// from -1 to 1, where one is the same direction. It is one minus the
+	// cosine distance that the vector table returns.
+	//
+	// A search over words measures whatever its index ranks by, and the two
+	// indexes do not agree: the built-in text search returns a rank above
+	// zero and rising, and BM25 returns a number below zero and falling. Read
+	// it against the other records of the same search and against nothing
+	// else.
+	Score float64
 }
 
 // RankAttributes are what a recall ranks a record by, apart from the searches

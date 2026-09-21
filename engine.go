@@ -626,7 +626,14 @@ func WithExtractionChunkWindow(w ExtractionChunkWindow) Option {
 
 // DefaultMinSimilarity is how near a record must be to a query to enter the
 // scoring of a recall, in cosine similarity.
-const DefaultMinSimilarity = 0.3
+//
+// It is low on purpose. How near two texts read as depends on the embedding
+// model, and models differ in how far apart they put related texts, so a floor
+// that suits one model cuts records another would have returned. This one keeps
+// out what points away from the query and leaves the rest to the scoring and to
+// the budget. An application that has measured its own model raises it with
+// [WithMinSimilarity].
+const DefaultMinSimilarity = 0.1
 
 // WithMinSimilarity sets how near a record must be to what a recall searches
 // for, in cosine similarity from -1 to 1, to enter the scoring. It defaults to

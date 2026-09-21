@@ -208,7 +208,7 @@ func TestTheKeyOfAScopeNarrowsToTheFactsItProduced(t *testing.T) {
 	}
 
 	words := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, byScope, "Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, byScope, "Lisbon", nil, 10))
 	})
 	if len(words) != 1 || words[0].ID != int64(produced[0]) {
 		t.Errorf("the search over words of the key of the scope found %v, want the fact it produced", words)
@@ -222,7 +222,7 @@ func TestTheKeyOfAScopeNarrowsToTheFactsItProduced(t *testing.T) {
 		t.Errorf("the search by meaning of a removed scope found %v, want %v", got, want)
 	}
 	words = search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, byScope, "Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, byScope, "Lisbon", nil, 10))
 	})
 	if len(words) != 1 || words[0].ID != int64(produced[0]) {
 		t.Errorf("the search over words of a removed scope found %v, want the fact it produced", words)

@@ -45,13 +45,48 @@ type fusion struct {
 	order []store.RecordRef
 	found [arms]int
 
+	// scores is what each arm measured about each record it returned, on the
+	// scale of that arm. Nothing ranks by it: the merge reads the places, and
+	// a caller reads this to see what the searches measured.
+	scores map[store.RecordRef]*[arms]float64
+
 	// depth is how many records each arm was asked for, which is what a place
 	// is read against. [Spread] takes the K of the fusion from it.
 	depth int
 }
 
 func newFusion(depth int) *fusion {
-	return &fusion{at: make(map[store.RecordRef]*[arms]Rank), depth: depth}
+	return &fusion{
+		at:     make(map[store.RecordRef]*[arms]Rank),
+		scores: make(map[store.RecordRef]*[arms]float64),
+		depth:  depth,
+	}
+}
+
+// addFound keeps what one arm returned, in its order, with what that arm
+// measured about each record.
+func (f *fusion) addFound(a arm, found []store.Found) {
+	refs := make([]store.RecordRef, len(found))
+	for i, held := range found {
+		refs[i] = held.Ref
+		measured, seen := f.scores[held.Ref]
+		if !seen {
+			measured = &[arms]float64{}
+			f.scores[held.Ref] = measured
+		}
+		measured[a] = held.Score
+	}
+	f.add(a, refs)
+}
+
+// scoresOf returns what each arm measured about one record, and zero for an
+// arm that did not return it.
+func (f *fusion) scoresOf(ref store.RecordRef) (text, meaning float64) {
+	measured, seen := f.scores[ref]
+	if !seen {
+		return 0, 0
+	}
+	return measured[armText], measured[armMeaning]
 }
 
 // see keeps a record, in the order it was first seen, and returns what the arms

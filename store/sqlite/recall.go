@@ -82,7 +82,7 @@ func chunkCostRows(rows []*models.ChunkCost) []store.ChunkCost {
 // searchText finds the records whose text matches a query, best first. Every
 // kind the recall asks for is ranked in one order, from one index, so a chunk
 // and a fact compete for a place.
-func (c *conn) searchText(ctx context.Context, f store.RecallFilter, query string, entities []store.EntityID, limit int) ([]store.RecordRef, error) {
+func (c *conn) searchText(ctx context.Context, f store.RecallFilter, query string, entities []store.EntityID, limit int) ([]store.Found, error) {
 	return c.searchMemoryText(ctx, f, query, entities, limit)
 }
 
@@ -106,7 +106,7 @@ func conversationToken(c store.ConversationID) string {
 // The search of the kind of the seeds reads the entities of its first rows in
 // the query that finds them. The merge keeps the order of each kind, so the
 // first seeds.Count records of that kind in the merged order are those rows.
-func (c *conn) searchEmbedding(ctx context.Context, f store.RecallFilter, e store.Embedding, limit int, seeds store.GraphSeeds) ([]store.RecordRef, []store.EntityID, error) {
+func (c *conn) searchEmbedding(ctx context.Context, f store.RecallFilter, e store.Embedding, limit int, seeds store.GraphSeeds) ([]store.Found, []store.EntityID, error) {
 	if len(e.Vector) == 0 {
 		return nil, nil, nil
 	}
@@ -128,12 +128,12 @@ func (c *conn) searchEmbedding(ctx context.Context, f store.RecallFilter, e stor
 	// The nearest wins, so the order rises with similarity and falls with
 	// distance.
 	order := ranked(false, limit, kinds...)
-	refs := make([]store.RecordRef, len(order))
+	refs := make([]store.Found, len(order))
 	var entities []store.EntityID
 	seen := make(map[store.EntityID]bool)
 	taken := 0
 	for i, held := range order {
-		refs[i] = held.ref
+		refs[i] = store.Found{Ref: held.ref, Score: similarity(held.score)}
 		if held.ref.Type != seeds.Kind || taken >= seeds.Count {
 			continue
 		}

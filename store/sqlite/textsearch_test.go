@@ -57,9 +57,7 @@ func TestTheSearchOverWordsRanksAChunkAmongTheFacts(t *testing.T) {
 	strong, _ := indexedChunk(t, s, "Kyoto Kyoto Kyoto", time.Now(), nil)
 
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordChunk, store.RecordFact},
-		}, "Kyoto", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordChunk, store.RecordFact}}, "Kyoto", nil, 10))
 	})
 	if len(got) != 3 {
 		t.Fatalf("the search found %v, want the chunk and both facts", got)
@@ -79,9 +77,7 @@ func TestTheSearchOverWordsRanksAShortFactAboveALongChunk(t *testing.T) {
 	ids := factsWith(t, s, chunk, pass.Scope, fact("Bob moved to Kyoto", near))
 
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordChunk, store.RecordFact},
-		}, "Kyoto", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordChunk, store.RecordFact}}, "Kyoto", nil, 10))
 	})
 	if len(got) != 2 || got[0] != (store.RecordRef{Type: store.RecordFact, ID: int64(ids[0])}) {
 		t.Errorf("the search found %v, want the short fact first", got)
@@ -125,7 +121,7 @@ func TestTheSearchOverWordsNarrowsChunksBeforeItsLimit(t *testing.T) {
 		"time window": {Types: chunks, TimeWindow: store.TimeWindow{From: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)}},
 	} {
 		got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-			return tx.SearchText(ctx, f, "Kyoto", nil, 2)
+			return refsOf(tx.SearchText(ctx, f, "Kyoto", nil, 2))
 		})
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: the search found %v, want %v", name, got, want)
@@ -165,10 +161,7 @@ func TestAConversationNarrowsTheChunksOfASearchOverWords(t *testing.T) {
 	}
 
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types:        []store.RecordType{store.RecordChunk, store.RecordFact},
-			Conversation: "chat",
-		}, "Kyoto", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordChunk, store.RecordFact}, Conversation: "chat"}, "Kyoto", nil, 10))
 	})
 	want := []store.RecordRef{
 		{Type: store.RecordFact, ID: int64(ids[0])},
@@ -206,7 +199,7 @@ func TestTheIndexFollowsTheRecordsItHolds(t *testing.T) {
 	observations := store.RecallFilter{Types: []store.RecordType{store.RecordObservation}}
 	for word, want := range map[string]int{"Porto": 1, "Lisbon": 0} {
 		got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-			return tx.SearchText(ctx, observations, word, nil, 10)
+			return refsOf(tx.SearchText(ctx, observations, word, nil, 10))
 		})
 		if len(got) != want {
 			t.Errorf("a search for %s found %v, want %d observations", word, got, want)

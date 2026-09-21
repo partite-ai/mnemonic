@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/partite-ai/optional"
+
 	"github.com/partite-ai/mnemonic/store"
 	"github.com/partite-ai/mnemonic/trace"
 )
@@ -64,6 +66,12 @@ type Hit struct {
 	// order gives it for a merge that interleaves the arms.
 	Score float64
 
+	// TextScore and MeaningScore are what each search measured about this
+	// record, each on its own scale, and zero for a search that did not
+	// return it. See [store.Found].
+	TextScore    float64
+	MeaningScore float64
+
 	// Attributes are what the store holds about the record that ranks it apart
 	// from the arms. A caller packs a budget from them and reads the rows of
 	// only the records it keeps.
@@ -83,6 +91,11 @@ type Query struct {
 
 	// Filter states which records the arms may return.
 	Filter store.RecallFilter
+
+	// MinSimilarity is how near a record must be to the query, in cosine
+	// similarity, to come back from the search over meaning. A query that sets
+	// none takes the floor the engine was opened with.
+	MinSimilarity optional.Optional[float64]
 
 	// Interleave merges the arms by taking the top of each in turn rather than
 	// by reciprocal rank fusion. See [fusion.interleave] for what reads it.
@@ -117,7 +130,7 @@ func (e *Engine) Run(ctx context.Context, tx store.ReadTx, q Query) (Search, err
 	var out Search
 	vector := q.Vector
 	fused := newFusion(e.most)
-	q.Filter.MinSimilarity = e.similar
+	q.Filter.MinSimilarity = e.Similar(q.MinSimilarity)
 
 	var entities []store.EntityID
 	if len(vector.Vector) > 0 {
@@ -130,7 +143,7 @@ func (e *Engine) Run(ctx context.Context, tx store.ReadTx, q Query) (Search, err
 		if err != nil {
 			return out, err
 		}
-		fused.add(armMeaning, near)
+		fused.addFound(armMeaning, near)
 		entities = seeds
 	}
 
@@ -147,7 +160,7 @@ func (e *Engine) Run(ctx context.Context, tx store.ReadTx, q Query) (Search, err
 		if err != nil {
 			return out, err
 		}
-		fused.add(armText, text)
+		fused.addFound(armText, text)
 	}
 
 	// Each arm could speak about every record that either of them reached, so
@@ -183,7 +196,11 @@ func (e *Engine) Run(ctx context.Context, tx store.ReadTx, q Query) (Search, err
 			// The store holds no row for it, so there is nothing to return.
 			continue
 		}
-		hit := Hit{Ref: r.Ref, Ranks: fused.ranksOf(r.Ref), Score: r.Score, Attributes: held}
+		text, meaning := fused.scoresOf(r.Ref)
+		hit := Hit{
+			Ref: r.Ref, Ranks: fused.ranksOf(r.Ref), Score: r.Score,
+			TextScore: text, MeaningScore: meaning, Attributes: held,
+		}
 		if q.Interleave {
 			// The arms were taken in turn, so the place in that order is what
 			// the budget fills from. A score by rank would put the record that
@@ -255,4 +272,13 @@ const DefaultCandidates = 200
 // weighs.
 func (e *Engine) Depth() int {
 	return e.most
+}
+
+// Similar is the floor one search applies: the one it asked for, or the one
+// this engine was opened with where it asked for none.
+func (e *Engine) Similar(asked optional.Optional[float64]) float64 {
+	if asked.HasValue() {
+		return asked.Value()
+	}
+	return e.similar
 }

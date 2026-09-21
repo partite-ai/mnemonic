@@ -529,7 +529,11 @@ func searchChunks(t *testing.T, s *Store, p mnemonic.Partition, c mnemonic.Conve
 		if err != nil {
 			return err
 		}
-		set, err := tx.Records(ctx, found)
+		refs, err := refsOf(found, err)
+		if err != nil {
+			return err
+		}
+		set, err := tx.Records(ctx, refs)
 		if err != nil {
 			return err
 		}

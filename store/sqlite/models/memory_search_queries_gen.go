@@ -138,7 +138,8 @@ func (q *generatedMemorySearchQueries) SearchMemoryText(ctx context.Context, mat
 	}
 	_ = collectErr__
 
-	sqlText__ += "SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id "
+	sqlText__ += "SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id, "
+	sqlText__ += "bm25(memory_fts, 1.0, 0.1, 0.0, 0.0, 0.0) AS score "
 	sqlText__ += "FROM memory_fts f "
 	sqlText__ += "JOIN memory_search s ON s.id = f.rowid "
 	sqlText__ += "WHERE memory_fts MATCH "
@@ -186,6 +187,9 @@ func (q *generatedMemorySearchQueries) SearchMemoryText(ctx context.Context, mat
 
 			case "record_id":
 				targets__[i__] = &result__.RecordID
+
+			case "score":
+				targets__[i__] = &result__.Score
 
 			default:
 				if !strings.HasPrefix(colName__, "$$") {

@@ -58,7 +58,7 @@ func TestTheTextArmRanksAFactAndAnObservationAgainstEachOther(t *testing.T) {
 	ref := claims(t, s)
 
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{}, "Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{}, "Lisbon", nil, 10))
 	})
 	if len(got) < 2 {
 		t.Fatalf("a search for Lisbon found %v, want the observation and the fact", got)
@@ -83,9 +83,7 @@ func TestTheTextArmSearchesOnlyTheKindsItIsAskedFor(t *testing.T) {
 	ref := claims(t, s)
 
 	facts := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordFact},
-		}, "Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}}, "Lisbon", nil, 10))
 	})
 	if holds2(facts, ref["lisbon"]) {
 		t.Errorf("a search of facts returned %v, which holds an observation", facts)
@@ -95,9 +93,7 @@ func TestTheTextArmSearchesOnlyTheKindsItIsAskedFor(t *testing.T) {
 	}
 
 	observations := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordObservation},
-		}, "Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordObservation}}, "Lisbon", nil, 10))
 	})
 	if len(observations) != 1 || observations[0] != ref["lisbon"] {
 		t.Errorf("a search of observations returned %v, want the one about Lisbon", observations)
@@ -119,7 +115,7 @@ func TestRemovingARecordTakesItOutOfTheSearchIndex(t *testing.T) {
 	}
 
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
-		return tx.SearchText(ctx, store.RecallFilter{}, "Lisbon", nil, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{}, "Lisbon", nil, 10))
 	})
 	if len(got) != 0 {
 		t.Errorf("a search for Lisbon found %v, want nothing after both records were removed", got)
@@ -191,7 +187,7 @@ func TestASeedEntityIsReadInTheEntitiesColumnAlone(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return tx.SearchText(ctx, store.RecallFilter{}, "Lisbon", entities, 10)
+		return refsOf(tx.SearchText(ctx, store.RecallFilter{}, "Lisbon", entities, 10))
 	})
 	if holds2(got, ref["token"]) {
 		t.Errorf("the search returned %v, which holds the record that names the"+

@@ -460,7 +460,7 @@ func (e *Engine) nearStored(ctx context.Context, p store.Partition, g claimGroup
 		if err != nil || len(found) == 0 {
 			return err
 		}
-		rows, err := tx.Observations(ctx, []store.ObservationID{store.ObservationID(found[0].ID)})
+		rows, err := tx.Observations(ctx, []store.ObservationID{store.ObservationID(found[0].Ref.ID)})
 		if err != nil || len(rows) == 0 {
 			return err
 		}

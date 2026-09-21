@@ -205,11 +205,11 @@ func (t *writeTx) SourceChunksAfter(ctx context.Context, id store.ChunkID, limit
 	return t.conn.followingChunks(ctx, id, limit)
 }
 
-func (t *readTx) SearchText(ctx context.Context, f store.RecallFilter, query string, entities []store.EntityID, limit int) ([]store.RecordRef, error) {
+func (t *readTx) SearchText(ctx context.Context, f store.RecallFilter, query string, entities []store.EntityID, limit int) ([]store.Found, error) {
 	return t.conn.searchText(ctx, f, query, entities, limit)
 }
 
-func (t *readTx) SearchEmbedding(ctx context.Context, f store.RecallFilter, e store.Embedding, limit int, seeds store.GraphSeeds) ([]store.RecordRef, []store.EntityID, error) {
+func (t *readTx) SearchEmbedding(ctx context.Context, f store.RecallFilter, e store.Embedding, limit int, seeds store.GraphSeeds) ([]store.Found, []store.EntityID, error) {
 	return t.conn.searchEmbedding(ctx, f, e, limit, seeds)
 }
 

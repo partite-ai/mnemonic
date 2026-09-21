@@ -25,7 +25,7 @@ import (
 // The partition, the kinds the recall asks for and the conversation of a chunk
 // are columns of the index. The class, the tags and the time are conditions on
 // the row.
-func (c *conn) searchMemoryText(ctx context.Context, f store.RecallFilter, query string, entities []store.EntityID, limit int) ([]store.RecordRef, error) {
+func (c *conn) searchMemoryText(ctx context.Context, f store.RecallFilter, query string, entities []store.EntityID, limit int) ([]store.Found, error) {
 	kinds := memoryKinds(f)
 	if len(kinds) == 0 {
 		return nil, nil
@@ -68,9 +68,12 @@ func (c *conn) searchMemoryText(ctx context.Context, f store.RecallFilter, query
 	if err != nil {
 		return nil, fmt.Errorf("search the records that hold a claim: %w", err)
 	}
-	out := make([]store.RecordRef, 0, len(found))
+	out := make([]store.Found, 0, len(found))
 	for _, hit := range found {
-		out = append(out, store.RecordRef{Type: store.RecordType(hit.Kind), ID: hit.RecordID})
+		out = append(out, store.Found{
+			Ref:   store.RecordRef{Type: store.RecordType(hit.Kind), ID: hit.RecordID},
+			Score: hit.Score,
+		})
 	}
 	return out, nil
 }

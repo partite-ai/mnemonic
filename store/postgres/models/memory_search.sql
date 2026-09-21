@@ -65,7 +65,8 @@ WHERE id = :id;
 -- Every kind is ranked in the one order, so a chunk and a fact compete for a
 -- place as two facts do. A conversation narrows the chunks and no other kind,
 -- because a fact and an observation belong to no conversation.
-SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id
+SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id,
+       ts_rank_cd('{0, 0, 0.1, 1.0}', s.search, (:match)::tsquery, 1) AS score
 FROM memory_search s
 WHERE s.search @@ (:match)::tsquery
   AND s.partition = :partition_id
@@ -171,7 +172,8 @@ linked AS MATERIALIZED (
     ORDER BY (s.links || ' eall') <@> to_bm25query(:seeds, :links_index)
     LIMIT :limit
 )
-SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id
+SELECT s.kind AS kind, coalesce(s.fact_id, s.observation_id, s.chunk_id) AS record_id,
+       coalesce(w.score, 0) + :link_weight * coalesce(l.score, 0) AS score
 FROM (SELECT id, score FROM words WHERE score < 0) w
 FULL OUTER JOIN (SELECT id, score FROM linked WHERE score < 0) l ON l.id = w.id
 JOIN memory_search s ON s.id = coalesce(w.id, l.id)

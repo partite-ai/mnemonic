@@ -405,9 +405,7 @@ func TestRecallReturnsNoMergedFact(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		reached, err = tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordFact},
-		}, "watercolour", entities, 10)
+		reached, err = refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}}, "watercolour", entities, 10))
 		return err
 	}); err != nil {
 		t.Fatalf("SearchText() = %v", err)
@@ -467,9 +465,7 @@ func factsFound(t *testing.T, s *Store, query string) []store.RecordRef {
 	var out []store.RecordRef
 	if err := s.Read(t.Context(), "tenant", func(ctx context.Context, tx store.ReadTx) error {
 		var err error
-		out, err = tx.SearchText(ctx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordFact},
-		}, query, nil, 10)
+		out, err = refsOf(tx.SearchText(ctx, store.RecallFilter{Types: []store.RecordType{store.RecordFact}}, query, nil, 10))
 		return err
 	}); err != nil {
 		t.Fatalf("SearchText() = %v", err)
