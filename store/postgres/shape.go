@@ -26,11 +26,11 @@ func shape(ctx context.Context, db *sql.DB, o *options) error {
 		// A database with no pg_textsearch cannot be given one here, because a
 		// server loads it at its start. The schema is shaped for the built-in
 		// full-text search, and a store over it searches that way.
-		held, err := extensionInstalled(ctx, db, pgTextSearchExtension)
+		installed, err := extensionInstalled(ctx, db, pgTextSearchExtension)
 		if err != nil {
 			return err
 		}
-		if held {
+		if installed {
 			method = PgTextSearch
 		}
 	}
@@ -55,7 +55,22 @@ func shape(ctx context.Context, db *sql.DB, o *options) error {
 // The floor is loose on purpose. Mnemonic scores every candidate itself, and a
 // strict floor here would drop a candidate that would have won.
 func shapeEntityProbe(ctx context.Context, db *sql.DB, floor float64) error {
-	_, err := db.ExecContext(ctx, fmt.Sprintf(`
+	// The SET clause names a parameter of pg_trgm, and a server only knows that
+	// parameter once it has loaded the extension, which it does the first time
+	// a session calls one of its functions. Writing a function that sets a
+	// parameter the server does not know takes a superuser, so use the
+	// extension first, on the connection that writes the function.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("take a connection to write the function that probes for entities: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "SELECT similarity('', '')"); err != nil {
+		return fmt.Errorf("load the trigram extension: %w", err)
+	}
+
+	_, err = conn.ExecContext(ctx, fmt.Sprintf(`
 		CREATE OR REPLACE FUNCTION entity_candidates(pid bigint, probe text, want integer)
 		RETURNS SETOF entities
 		LANGUAGE sql STABLE
