@@ -361,6 +361,54 @@ func TestAListWithNoLimitReadsAPageOfTheDefaultSize(t *testing.T) {
 	}
 }
 
+// A read of many facts answers in the order they were named, and leaves out one
+// the partition no longer holds.
+func TestFactsAreReadByIdentityInTheOrderTheyWereNamed(t *testing.T) {
+	s := open(t)
+	e := newEngine(t, s)
+	for _, text := range []string{"Bob prefers mornings", "Bob uses the LP-400", "Bob is in Berlin"} {
+		if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
+			Text: text, Class: mnemonic.ClassWorld,
+		}); err != nil {
+			t.Fatalf("WriteFact() = %v", err)
+		}
+	}
+	written, err := e.Facts(t.Context(), "tenant", mnemonic.FactSearch{})
+	if err != nil || len(written.Records) != 3 {
+		t.Fatalf("Facts() = %d, %v, want the three written", len(written.Records), err)
+	}
+	ids := []mnemonic.FactID{
+		written.Records[2].ID, written.Records[0].ID, written.Records[1].ID,
+	}
+
+	got, err := e.FactsByID(t.Context(), "tenant", ids)
+	if err != nil {
+		t.Fatalf("FactsByID() = %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("FactsByID() returned %d facts, want 3", len(got))
+	}
+	for i, want := range ids {
+		if got[i].ID != want {
+			t.Errorf("fact %d is %d, want the %d that was named there", i, got[i].ID, want)
+		}
+	}
+
+	if err := e.DeleteFact(t.Context(), "tenant", ids[1]); err != nil {
+		t.Fatalf("DeleteFact() = %v", err)
+	}
+	after, err := e.FactsByID(t.Context(), "tenant", ids)
+	if err != nil {
+		t.Fatalf("FactsByID() after a removal = %v", err)
+	}
+	if len(after) != 2 || after[0].ID != ids[0] || after[1].ID != ids[2] {
+		t.Errorf("FactsByID() returned %d facts, want the two that remain in order", len(after))
+	}
+	if none, err := e.FactsByID(t.Context(), "tenant", nil); err != nil || none != nil {
+		t.Errorf("FactsByID() of nothing = %v, %v, want no facts", none, err)
+	}
+}
+
 func TestAFactIsReadAndRemovedByIdentity(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)

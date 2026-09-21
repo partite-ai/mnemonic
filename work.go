@@ -303,6 +303,18 @@ func (w WorkItem) failed(ctx context.Context, f WorkFailure) error {
 	}
 }
 
+// Fail reports that this work could not run, and lets the failure policy of the
+// engine decide what becomes of it: a wait before it is claimed again, or the
+// failed list.
+//
+// Use it when the application could not get what the work needed, such as the
+// configuration of its partition. [WorkItem.Run] already does this for work
+// that failed while it ran.
+func (w WorkItem) Fail(ctx context.Context, err error) error {
+	defer w.finish()
+	return w.failed(ctx, WorkFailure{Err: err})
+}
+
 // Release gives work back to the queue without running it. A loop that stops
 // calls it for the work it holds and has not run.
 //

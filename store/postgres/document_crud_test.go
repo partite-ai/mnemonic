@@ -170,6 +170,74 @@ func TestRemovingADocumentTakesItsChunks(t *testing.T) {
 	}
 }
 
+// A list that asks for a preview reads the start of the text of each document,
+// and one that does not reads none.
+func TestAListOfDocumentsReadsAPreviewOfTheText(t *testing.T) {
+	s := open(t)
+	e := newEngine(t, s)
+	const text = "héllo, the elephant sat down on the small blue chair"
+	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
+		strings.NewReader(text)); err != nil {
+		t.Fatalf("Ingest() = %v", err)
+	}
+	preview := func(t *testing.T, chars int) mnemonic.Document {
+		t.Helper()
+		got, err := e.Documents(t.Context(), "tenant", mnemonic.DocumentSearch{Preview: chars})
+		if err != nil {
+			t.Fatalf("Documents() = %v", err)
+		}
+		if len(got.Records) != 1 {
+			t.Fatalf("Documents() returned %d, want the one that was ingested", len(got.Records))
+		}
+		return got.Records[0]
+	}
+
+	// The count is characters, so a cut never splits a rune.
+	short := preview(t, 5)
+	if short.Preview != "héllo" {
+		t.Errorf("a preview of 5 characters = %q, want %q", short.Preview, "héllo")
+	}
+	if !short.PreviewTruncated {
+		t.Error("a preview of 5 characters does not say that the document has more")
+	}
+	if got := preview(t, 0); got.Preview != "" || got.PreviewTruncated {
+		t.Errorf("a list that asked for no preview read %q, truncated = %v",
+			got.Preview, got.PreviewTruncated)
+	}
+	whole := preview(t, 500)
+	if whole.Preview != text {
+		t.Errorf("a preview longer than the document = %q, want the whole of it", whole.Preview)
+	}
+	if whole.PreviewTruncated {
+		t.Error("a preview of the whole document says that it has more")
+	}
+}
+
+// A document cut into several chunks has more text than a preview of its first
+// one shows, however long the preview is.
+func TestAPreviewOfADocumentOfManyChunksSaysThereIsMore(t *testing.T) {
+	s := open(t)
+	e := newEngine(t, s, mnemonic.WithChunkBudget(30))
+	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
+		strings.NewReader(strings.Repeat("the elephant sat down. ", 8))); err != nil {
+		t.Fatalf("Ingest() = %v", err)
+	}
+	chunks, err := e.Documents(t.Context(), "tenant", mnemonic.DocumentSearch{Preview: 500})
+	if err != nil {
+		t.Fatalf("Documents() = %v", err)
+	}
+	if len(chunks.Records) != 1 {
+		t.Fatalf("Documents() returned %d, want the one that was ingested", len(chunks.Records))
+	}
+	got := chunks.Records[0]
+	if len(got.Preview) >= 500 {
+		t.Fatalf("the preview is %d characters, want the first chunk alone", len(got.Preview))
+	}
+	if !got.PreviewTruncated {
+		t.Error("a preview of the first of several chunks does not say that the document has more")
+	}
+}
+
 func TestAListOfDocumentsPagesFiltersAndSearches(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)

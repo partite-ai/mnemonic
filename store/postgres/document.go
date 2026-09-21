@@ -134,7 +134,7 @@ func (c *conn) document(ctx context.Context, id store.DocumentID) (store.Documen
 	if !ok {
 		return store.Document{}, store.ErrNotFound
 	}
-	return documentFrom(row), nil
+	return documentFrom(row, "", false), nil
 }
 
 // documentByExternalID returns the document that holds a key of the
@@ -154,22 +154,24 @@ func (c *conn) documentByExternalID(ctx context.Context, externalID string) (sto
 	if !ok {
 		return store.Document{}, store.ErrNotFound
 	}
-	return documentFrom(row), nil
+	return documentFrom(row, "", false), nil
 }
 
-// documentFrom turns a row into a document. The row holds the tags of the
-// document, so this reads nothing.
-func documentFrom(row *models.TaggedDocument) store.Document {
+// documentFrom turns a row into a document, with the preview the read asked
+// for. The row holds the tags of the document, so this reads nothing.
+func documentFrom(row *models.TaggedDocument, preview string, truncated bool) store.Document {
 	out := store.Document{
-		ID:           store.DocumentID(row.ID),
-		ExternalID:   value(row.ExternalID),
-		Format:       store.Format(row.Format),
-		Indexing:     store.Indexing(row.Indexing),
-		MediaType:    row.MediaType,
-		Time:         utc(row.SaidAt),
-		IngestedAt:   utc(row.IngestedAt),
-		Conversation: store.ConversationID(row.Conversation),
-		Sequence:     row.Sequence,
+		ID:               store.DocumentID(row.ID),
+		ExternalID:       value(row.ExternalID),
+		Format:           store.Format(row.Format),
+		Indexing:         store.Indexing(row.Indexing),
+		MediaType:        row.MediaType,
+		Time:             utc(row.SaidAt),
+		IngestedAt:       utc(row.IngestedAt),
+		Conversation:     store.ConversationID(row.Conversation),
+		Sequence:         row.Sequence,
+		Preview:          preview,
+		PreviewTruncated: truncated,
 	}
 	if name, role := value(row.SpeakerName), value(row.SpeakerRole); name != "" || role != "" {
 		out.Speaker = &store.Speaker{Name: name, Role: store.SpeakerRole(role)}
@@ -254,12 +256,12 @@ func (c *conn) listDocuments(ctx context.Context, p store.DocumentSearch) (page.
 	cursor, limit := cursorOf(p.Cursor), limitOf(p.Limit)
 	conversation, key, value := documentFilters(p)
 	rows, err := c.q.document.ListDocuments(ctx, documentSort(p.Sort), order(p.Order),
-		pid, cursor, conversation, key, value, search, limit)
+		pid, cursor, conversation, key, value, search, int64(max(p.Preview, 0)), limit)
 	if err != nil {
 		return out, fmt.Errorf("list the documents of a partition: %w", err)
 	}
 	for row := range rows.Rows() {
-		out.Records = append(out.Records, documentFrom(row))
+		out.Records = append(out.Records, documentFrom(&row.TaggedDocument, row.Preview, row.PreviewTruncated))
 	}
 	out.Cursor, _ = rows.EndCursor()
 	out.Last = rows.IsLast()

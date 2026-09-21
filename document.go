@@ -45,6 +45,16 @@ type Document struct {
 
 	// IngestedAt is when mnemonic stored the document.
 	IngestedAt time.Time
+
+	// Preview is the start of the text of the document, cut to the number of
+	// characters [DocumentSearch] asks for. It is empty when the search does
+	// not ask for one, and when the document has no chunks.
+	Preview string
+
+	// PreviewTruncated is true when the document has more text than Preview
+	// shows. An application that shows a preview as the whole of a short
+	// document reads this to know which ones are short.
+	PreviewTruncated bool
 }
 
 // A Chunk is one part of the text of a document. Mnemonic divides each
@@ -102,6 +112,13 @@ type DocumentSearch struct {
 	// the documents that answer both.
 	Conversation optional.Optional[ConversationID]
 	Tag          optional.Optional[Tag]
+
+	// Preview is how many characters of the text of each document to read with
+	// it, taken from the start of its first chunk. Zero does not read any.
+	//
+	// Use it for a list that shows what each document says.
+	// [Engine.DocumentChunks] reads the whole text.
+	Preview int
 }
 
 // A ChunkSort is what a list of chunks is ordered by.
@@ -327,15 +344,17 @@ func (e *Engine) DeleteDocumentsByTag(ctx context.Context, p Partition, t Tag) (
 // documentOf turns a document the store holds into what a caller reads.
 func documentOf(d store.Document) Document {
 	out := Document{
-		ID:           DocumentID(d.ID),
-		ExternalID:   d.ExternalID,
-		Format:       Format(d.Format),
-		MediaType:    d.MediaType,
-		Time:         d.Time,
-		Tags:         sliceOf(d.Tags, tagOf),
-		Conversation: ConversationID(d.Conversation),
-		Sequence:     d.Sequence,
-		IngestedAt:   d.IngestedAt,
+		ID:               DocumentID(d.ID),
+		ExternalID:       d.ExternalID,
+		Format:           Format(d.Format),
+		MediaType:        d.MediaType,
+		Time:             d.Time,
+		Tags:             sliceOf(d.Tags, tagOf),
+		Conversation:     ConversationID(d.Conversation),
+		Sequence:         d.Sequence,
+		IngestedAt:       d.IngestedAt,
+		Preview:          d.Preview,
+		PreviewTruncated: d.PreviewTruncated,
 	}
 	if d.Speaker != nil {
 		out.Speaker = &Speaker{Name: d.Speaker.Name, Role: SpeakerRole(d.Speaker.Role)}
@@ -364,6 +383,7 @@ func (s DocumentSearch) toStore() store.DocumentSearch {
 		Conversation: optionalOf(s.Conversation, func(c ConversationID) store.ConversationID {
 			return store.ConversationID(c)
 		}),
-		Tag: optionalOf(s.Tag, storeTag),
+		Tag:     optionalOf(s.Tag, storeTag),
+		Preview: s.Preview,
 	}
 }

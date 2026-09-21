@@ -459,7 +459,7 @@ func (q *generatedDocumentQueries) InsertDocumentTags(ctx context.Context, docum
 
 }
 
-func (q *generatedDocumentQueries) ListDocuments(ctx context.Context, sort DocumentSort, order Order, partitionID int64, cursor optional.Optional[string], conversation optional.Optional[string], tagKey optional.Optional[string], tagValue optional.Optional[string], search optional.Optional[string], limit optional.Optional[int64]) (PagedRowSet[TaggedDocument, string], error) {
+func (q *generatedDocumentQueries) ListDocuments(ctx context.Context, sort DocumentSort, order Order, partitionID int64, cursor optional.Optional[string], conversation optional.Optional[string], tagKey optional.Optional[string], tagValue optional.Optional[string], search optional.Optional[string], preview int64, limit optional.Optional[int64]) (PagedRowSet[PreviewedDocument, string], error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -475,6 +475,26 @@ func (q *generatedDocumentQueries) ListDocuments(ctx context.Context, sort Docum
 	sqlText__ += "d.*, "
 	sqlText__ += "(SELECT json_group_array(json_object( 'key' , t.key, 'value' , t.value) ORDER BY t.key, t.value) "
 	sqlText__ += "FROM document_tags t WHERE t.document_id = d.id) AS tags, "
+	sqlText__ += "CASE WHEN "
+	sqlText__ += vars__.CreatePlaceholder("preview", preview)
+	sqlText__ += " "
+	sqlText__ += "> 0 THEN "
+	sqlText__ += "coalesce((SELECT substr(c.text, 1, "
+	sqlText__ += vars__.CreatePlaceholder("preview", preview)
+	sqlText__ += " "
+	sqlText__ += ") FROM chunks c "
+	sqlText__ += "WHERE c.document_id = d.id ORDER BY c.idx LIMIT 1), '' ) "
+	sqlText__ += "ELSE '' END AS preview, "
+	sqlText__ += "CASE WHEN "
+	sqlText__ += vars__.CreatePlaceholder("preview", preview)
+	sqlText__ += " "
+	sqlText__ += "> 0 THEN "
+	sqlText__ += "EXISTS (SELECT 1 FROM chunks c WHERE c.document_id = d.id "
+	sqlText__ += "AND (c.idx > 0 OR length(c.text) > "
+	sqlText__ += vars__.CreatePlaceholder("preview", preview)
+	sqlText__ += " "
+	sqlText__ += ") ) "
+	sqlText__ += "ELSE false END AS preview_truncated, "
 	sqlText__ += collectErr__(sort.SQLText(&modelg.SQLTexterContext{Context: ctx, Vars: vars__, Mode: ""})) + " "
 	sqlText__ += "AS __cursor, "
 	sqlText__ += "lead(d.id) OVER (ORDER BY "
@@ -541,7 +561,7 @@ func (q *generatedDocumentQueries) ListDocuments(ctx context.Context, sort Docum
 		return nil, buildErr
 	}
 
-	var allRows__ []*PagedRow[TaggedDocument, string]
+	var allRows__ []*PagedRow[PreviewedDocument, string]
 
 	rowItr__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
 
@@ -559,69 +579,78 @@ func (q *generatedDocumentQueries) ListDocuments(ctx context.Context, sort Docum
 			targets__ = make([]any, len(cols__))
 		}
 
-		var result__ PagedRow[TaggedDocument, string]
+		var result__ PagedRow[PreviewedDocument, string]
 
-		cvt__7 := converters.Scanner(&result__.Row.Document.ExternalID, func(dst__ *string) sql.Scanner {
+		cvt__10 := converters.Scanner(&result__.Row.TaggedDocument.Document.ExternalID, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 
-		cvt__15 := converters.Scanner(&result__.Row.Document.SpeakerName, func(dst__ *string) sql.Scanner {
+		cvt__18 := converters.Scanner(&result__.Row.TaggedDocument.Document.SpeakerName, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 
-		cvt__16 := converters.Scanner(&result__.Row.Document.SpeakerRole, func(dst__ *string) sql.Scanner {
+		cvt__19 := converters.Scanner(&result__.Row.TaggedDocument.Document.SpeakerRole, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 
-		cvt__4 := converters.JSONScanner(&result__.Row.Tags)
+		cvt__7 := converters.JSONScanner(&result__.Row.TaggedDocument.Tags)
 
 		for i__, colName__ := range cols__ {
 			switch colName__ {
 
 			case "id":
-				targets__[i__] = &result__.Row.Document.ID
+				targets__[i__] = &result__.Row.TaggedDocument.Document.ID
 
 			case "partition_id":
-				targets__[i__] = &result__.Row.Document.PartitionID
+				targets__[i__] = &result__.Row.TaggedDocument.Document.PartitionID
 
 			case "external_id":
-				targets__[i__] = cvt__7
+				targets__[i__] = cvt__10
 
 			case "format":
-				targets__[i__] = &result__.Row.Document.Format
+				targets__[i__] = &result__.Row.TaggedDocument.Document.Format
 
 			case "indexing":
-				targets__[i__] = &result__.Row.Document.Indexing
+				targets__[i__] = &result__.Row.TaggedDocument.Document.Indexing
 
 			case "media_type":
-				targets__[i__] = &result__.Row.Document.MediaType
+				targets__[i__] = &result__.Row.TaggedDocument.Document.MediaType
 
 			case "said_at":
-				targets__[i__] = &result__.Row.Document.SaidAt
+				targets__[i__] = &result__.Row.TaggedDocument.Document.SaidAt
 
 			case "ingested_at":
-				targets__[i__] = &result__.Row.Document.IngestedAt
+				targets__[i__] = &result__.Row.TaggedDocument.Document.IngestedAt
 
 			case "conversation":
-				targets__[i__] = &result__.Row.Document.Conversation
+				targets__[i__] = &result__.Row.TaggedDocument.Document.Conversation
 
 			case "sequence":
-				targets__[i__] = &result__.Row.Document.Sequence
+				targets__[i__] = &result__.Row.TaggedDocument.Document.Sequence
 
 			case "speaker_name":
-				targets__[i__] = cvt__15
+				targets__[i__] = cvt__18
 
 			case "speaker_role":
-				targets__[i__] = cvt__16
+				targets__[i__] = cvt__19
 
 			case "extracted":
-				targets__[i__] = &result__.Row.Document.Extracted
+				targets__[i__] = &result__.Row.TaggedDocument.Document.Extracted
 
 			case "document":
-				targets__[i__] = &result__.Row.Document
+				targets__[i__] = &result__.Row.TaggedDocument.Document
 
 			case "tags":
-				targets__[i__] = cvt__4
+				targets__[i__] = cvt__7
+
+			case "tagged_document":
+				targets__[i__] = &result__.Row.TaggedDocument
+
+			case "preview":
+				targets__[i__] = &result__.Row.Preview
+
+			case "preview_truncated":
+				targets__[i__] = &result__.Row.PreviewTruncated
 
 			case "row":
 				targets__[i__] = &result__.Row

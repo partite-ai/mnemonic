@@ -60,6 +60,16 @@ type Document struct {
 	// IngestedAt is when mnemonic stored the document. Nothing in mnemonic
 	// reads it.
 	IngestedAt time.Time
+
+	// Preview is the start of the text of the first chunk, cut to the number of
+	// characters the search asks for. It is empty when the search does not ask
+	// for one, and when the document has no chunks.
+	Preview string
+
+	// PreviewTruncated is true when the document has more text than Preview
+	// shows, either because the first chunk is longer than the cut or because
+	// chunks follow it.
+	PreviewTruncated bool
 }
 
 // A Format is how to read the content of a document. The application declares
@@ -208,6 +218,11 @@ type DocumentSearch struct {
 	// a list that sets both returns the documents that answer both.
 	Conversation optional.Optional[ConversationID]
 	Tag          optional.Optional[Tag]
+
+	// Preview is how many characters of the text of each document to read with
+	// it, taken from the start of its first chunk. Zero does not read any,
+	// which saves one index lookup per document.
+	Preview int
 }
 
 // A ChunkSort is what a list of chunks is ordered by.

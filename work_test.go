@@ -347,6 +347,47 @@ func TestThePolicyIsAskedAboutWorkThatFailed(t *testing.T) {
 	}
 }
 
+// Work the application could not run is answered for through the policy, so the
+// queue holds it back rather than handing it straight out again.
+func TestWorkTheApplicationCouldNotRunGoesToThePolicy(t *testing.T) {
+	c := newClaimant(waiting(1)...)
+	s := &fakeStore{tx: &fakeTx{}, claim: c}
+	f := newFailures(RetryAfter(time.Hour))
+
+	e, err := New(s, WithWorkFailurePolicy(f.record),
+		WithModelProvider(model.SingleModel(silentModel{})))
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
+	defer e.Close(false)
+
+	ctx := t.Context()
+	items, err := e.TakeWork(ctx, 1, WorkFilter{Types: []WorkType{WorkTypeExtract}})
+	if err != nil {
+		t.Fatalf("TakeWork() = %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("took %d pieces of work, want 1", len(items))
+	}
+	if err := items[0].Fail(ctx, errors.New("the configuration could not be read")); err != nil {
+		t.Fatalf("Fail() = %v", err)
+	}
+
+	got := f.first(t)
+	if got.Err == nil || got.Err.Error() != "the configuration could not be read" {
+		t.Errorf("the failure carries %v, want what the application gave", got.Err)
+	}
+	if got.Unready {
+		t.Error("the failure is marked as work this process cannot run")
+	}
+	if _, retried, _ := c.state(); len(retried) != 1 {
+		t.Errorf("retried = %v, want the work returned to the queue", retried)
+	}
+	if at := c.lastNotBefore(); time.Until(at) < 30*time.Minute {
+		t.Errorf("the work runs again at %v, want the hour the policy asked for", at)
+	}
+}
+
 func TestThePolicyDecidesWhenWorkRunsAgain(t *testing.T) {
 	c := newClaimant(waiting(1)...)
 	s := &fakeStore{tx: &fakeTx{}, claim: c}

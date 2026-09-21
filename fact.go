@@ -184,6 +184,43 @@ func (e *Engine) Fact(ctx context.Context, p Partition, id FactID) (Fact, error)
 	return out, translate(err)
 }
 
+// FactsByID returns the facts named, in the order they were named. A fact that
+// the partition does not hold is left out, so a caller that needs to know reads
+// the count of what came back.
+//
+// It is how an application follows the facts a record names, such as the facts
+// an observation was made from, in one read rather than one read each.
+func (e *Engine) FactsByID(ctx context.Context, p Partition, ids []FactID) ([]Fact, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	want := make([]store.FactID, 0, len(ids))
+	for _, id := range ids {
+		want = append(want, store.FactID(id))
+	}
+	var out []Fact
+	err := e.store.Read(ctx, store.Partition(p), func(ctx context.Context, tx store.ReadTx) error {
+		rows, err := tx.Facts(ctx, want)
+		if err != nil {
+			return err
+		}
+		// The read answers in no particular order, so the facts are put back in
+		// the order the caller named them.
+		byID := make(map[store.FactID]store.Fact, len(rows))
+		for _, row := range rows {
+			byID[row.ID] = row
+		}
+		out = make([]Fact, 0, len(rows))
+		for _, id := range want {
+			if row, ok := byID[id]; ok {
+				out = append(out, factOf(row))
+			}
+		}
+		return nil
+	})
+	return out, translate(err)
+}
+
 // Facts returns one page of the facts of a partition.
 //
 // The search matches the text of a fact, and the filters of

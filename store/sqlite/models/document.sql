@@ -53,10 +53,23 @@ ORDER BY document_id, key, value;
 -- One page of the documents of a partition, each with its tags as a JSON array
 -- on the row. A search matches the text of a document, which is the text of the
 -- chunks it was cut into.
+--
+-- A preview of more than zero characters reads that many from the start of the
+-- first chunk of each document, and says whether the document has more text
+-- than that: a first chunk longer than the cut, or a chunk after it. The CASE
+-- keeps both reads out of a list that did not ask for a preview.
 SELECT
     d.*,
     (SELECT json_group_array(json_object('key', t.key, 'value', t.value) ORDER BY t.key, t.value)
      FROM document_tags t WHERE t.document_id = d.id) AS tags,
+    CASE WHEN :preview > 0 THEN
+        coalesce((SELECT substr(c.text, 1, :preview) FROM chunks c
+                  WHERE c.document_id = d.id ORDER BY c.idx LIMIT 1), '')
+    ELSE '' END AS preview,
+    CASE WHEN :preview > 0 THEN
+        EXISTS (SELECT 1 FROM chunks c WHERE c.document_id = d.id
+                AND (c.idx > 0 OR length(c.text) > :preview))
+    ELSE false END AS preview_truncated,
     :sort! AS __cursor,
     lead(d.id) OVER (ORDER BY :sort! :order!) IS NULL AS __last
 FROM documents d

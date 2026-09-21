@@ -57,6 +57,19 @@ type TaggedDocument struct {
 	Tags []store.Tag `modelg:"converter:json"`
 }
 
+// A PreviewedDocument is a tagged document with the start of its text beside
+// it. The text of a document is the text of its chunks, so the preview is cut
+// from the first of them.
+type PreviewedDocument struct {
+	TaggedDocument `modelg:"flatten"`
+
+	Preview string
+
+	// PreviewTruncated is true when the document has more text than the preview
+	// shows.
+	PreviewTruncated bool
+}
+
 // A Chunk is a row of the chunks table.
 //
 // PartitionID and Conversation repeat what the document of the chunk holds. A
@@ -749,8 +762,8 @@ type documentQueries interface {
 	SelectDocumentByExternalID(ctx context.Context, partitionID int64, externalID string) (*TaggedDocument, error)
 	ListDocuments(ctx context.Context, sort DocumentSort, order Order, partitionID int64,
 		cursor, conversation, tagKey, tagValue optional.Optional[string], search MemoryMatch,
-		limit optional.Optional[int64],
-	) (PagedRowSet[TaggedDocument, string], error)
+		preview int64, limit optional.Optional[int64],
+	) (PagedRowSet[PreviewedDocument, string], error)
 	CountDocuments(ctx context.Context, partitionID int64,
 		conversation, tagKey, tagValue optional.Optional[string], search MemoryMatch) (int64, error)
 	SelectDocumentTags(ctx context.Context, documentIDs IDs) ([]*DocumentTag, error)
