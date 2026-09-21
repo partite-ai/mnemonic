@@ -117,7 +117,7 @@ func TestAReadOfAConversationKeepsToItsTagsAndItsTimeWindow(t *testing.T) {
 			[]string{"a recent turn", "a recent turn about the project"},
 		},
 		"tags": {
-			mnemonic.RecallQuery{Tags: []mnemonic.Tag{{Key: "project", Value: "x"}}},
+			mnemonic.RecallQuery{Tags: []mnemonic.TagMatch{mnemonic.MatchTag("project", "x")}},
 			[]string{"a recent turn about the project"},
 		},
 	} {
@@ -291,7 +291,7 @@ func TestMeaningPullsATurnThatTheWordsMiss(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
-	prepare(t, e)
+	prepare(t)
 
 	turns := []string{
 		"a large grey animal", "bravo bravo", "charlie charlie", "delta delta",
@@ -299,7 +299,7 @@ func TestMeaningPullsATurnThatTheWordsMiss(t *testing.T) {
 		"india india", "juliet juliet",
 	}
 	conversation(t, e, "conv-1", turns...)
-	waitFor(t, "every turn to be embedded", func() bool {
+	waitFor(t, e, "every turn to be embedded", func() bool {
 		return vectors(t, s, 3, "") == int64(len(turns))
 	})
 
@@ -415,7 +415,7 @@ func TestTurnsBackOfZeroTakesTheDefault(t *testing.T) {
 	e := newEngine(t, s)
 	conversation(t, e, "conv-1", "the elephant sat down", "bravo", "charlie", "delta")
 
-	// A turn boost that names no window reaches as far back as
+	// A turn boost that has no window reaches as far back as
 	// [mnemonic.DefaultRecentTurns], so the newest turns still carry a lift.
 	got, err := e.Recall(t.Context(), "tenant", mnemonic.RecallQuery{
 		Query: "elephant", Conversation: "conv-1",
@@ -548,7 +548,7 @@ func TestASearchStaysInsideItsPartition(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
 	for i, p := range []mnemonic.Partition{"tenant", "other"} {
-		prepareIn(t, e, p)
+		prepareIn(t, p)
 		if _, err := e.Ingest(t.Context(), p, mnemonic.DocumentInput{
 			Conversation: "conv-1", Sequence: int64(i),
 		}, strings.NewReader("the elephant belongs to "+string(p))); err != nil {
@@ -616,9 +616,9 @@ func TestAChunkWithNoEmbeddingIsWeighedWithTheOthers(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	conversation(t, e, "conv-1", "alpha alpha", "alpha beta", "alpha gamma", "alpha delta")
-	waitFor(t, "every turn to be embedded", func() bool {
+	waitFor(t, e, "every turn to be embedded", func() bool {
 		return vectors(t, s, 3, "") == 4
 	})
 
@@ -674,9 +674,9 @@ func TestTheRankAttributesSayWhichChunksHoldAVector(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	conversation(t, e, "conv-1", "alpha", "bravo", "charlie", "delta")
-	waitFor(t, "every turn to be embedded", func() bool {
+	waitFor(t, e, "every turn to be embedded", func() bool {
 		return vectors(t, s, 3, "") == 4
 	})
 	bare := count(t, s, `SELECT min(id) FROM chunks`)
@@ -766,12 +766,12 @@ func TestEmbeddingAQueryHoldsNoStoreConnection(t *testing.T) {
 	// connection while it waited for the model, they would have to queue.
 	s := open(t, WithPoolSize(2))
 	e, err := mnemonic.New(s, mnemonic.WithEmbedder(slowEmbedder{wait: wait}),
-		mnemonic.WithWorkFailurePolicy(quiet), mnemonic.WithoutWork())
+		mnemonic.WithWorkFailurePolicy(quiet))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	conversation(t, e, "conv-1", "alpha alpha", "alpha beta", "gamma gamma", "delta delta")
 
 	const recalls = 6
@@ -810,14 +810,14 @@ func TestAChunkOneSearchMissedIsNotScoredAsIfThatSearchNeverRan(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
-	prepare(t, e)
+	prepare(t)
 
 	turns := []string{
 		"a large grey animal", "bravo bravo", "charlie charlie", "delta delta",
 		"echo echo", "foxtrot foxtrot", "golf golf", "hotel hotel",
 	}
 	conversation(t, e, "conv-1", turns...)
-	waitFor(t, "every turn to be embedded", func() bool {
+	waitFor(t, e, "every turn to be embedded", func() bool {
 		return vectors(t, s, 3, "") == int64(len(turns))
 	})
 
@@ -969,7 +969,7 @@ func (c *counter) Embed(_ context.Context, texts []string) (embedding.Result, er
 func TestARecallWithAQuerySearchesHoweverLittleTheStoreHolds(t *testing.T) {
 	s := open(t)
 	x := &counter{}
-	e := newEngine(t, s, mnemonic.WithEmbedder(x), mnemonic.WithoutSweeps())
+	e := newEngine(t, s, mnemonic.WithEmbedder(x))
 	conversation(t, e, "conv-1", "I moved to Berlin.", "Do you like it?", "Very much.")
 	wrote := x.calls
 
@@ -986,7 +986,7 @@ func TestARecallWithAQuerySearchesHoweverLittleTheStoreHolds(t *testing.T) {
 }
 
 // A recall that names tags returns the chunks of the documents that carry one
-// of them. A chunk holds no tag of its own, so the filter reads the document it
+// of them. A chunk has no tag of its own, so the filter reads the document it
 // came from.
 func TestARecallThatNamesTagsNarrowsChunks(t *testing.T) {
 	s := open(t)
@@ -1009,7 +1009,7 @@ func TestARecallThatNamesTagsNarrowsChunks(t *testing.T) {
 	got, err := e.Recall(t.Context(), "tenant", mnemonic.RecallQuery{
 		Query:  "moved",
 		Types:  []mnemonic.RecordType{mnemonic.RecordChunk},
-		Tags:   []mnemonic.Tag{{Key: "user", Value: "bob"}},
+		Tags:   []mnemonic.TagMatch{mnemonic.MatchTag("user", "bob")},
 		Budget: 10_000,
 	})
 	if err != nil {
@@ -1060,7 +1060,7 @@ func TestTheWholeBudgetReadTakesTheTimeWindow(t *testing.T) {
 
 // A fact is ranked by the day it was observed and its origin, and an
 // observation by the newest day a fact under it was observed, or by the time
-// it was written when it holds no fact. A record the partition does not hold is
+// it was written when it has no fact. A record the partition does not hold is
 // absent.
 func TestTheRankAttributesOfFactsAndObservations(t *testing.T) {
 	s := open(t)

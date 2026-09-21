@@ -9,7 +9,7 @@
 // time reads back truncated to that. A column that holds a duration takes a
 // count of nanoseconds, and its name ends in Ns.
 //
-// A list is ordered by a text key that ends in the identity of the record, and
+// A list is ordered by a text key that ends in the record ID, and
 // a cursor is that key. [stampKey] and [idKey] write the parts of one.
 package models
 
@@ -43,6 +43,10 @@ type Document struct {
 	Sequence     int64
 	SpeakerName  optional.Optional[string]
 	SpeakerRole  optional.Optional[string]
+
+	// Extracted says whether a planning run has matched this document against
+	// its partition's scopes. It is written by that run.
+	Extracted bool `modelg:"computed"`
 }
 
 // A TaggedDocument is a row of the documents table with the tags of that
@@ -76,7 +80,7 @@ type Job struct {
 	PartitionID      int64
 	Type             string
 	SubjectType      string
-	SubjectID        int64
+	SubjectID        string
 	Payload          []byte
 	Attempts         int64
 	LastFailedAt     optional.Optional[time.Time]
@@ -94,7 +98,7 @@ type Job struct {
 type Fact struct {
 	ID             int64 `modelg:"pk,computed"`
 	PartitionID    int64
-	ScopeID        optional.Optional[int64]
+	ScopeID        optional.Optional[string]
 	ChunkID        optional.Optional[int64]
 	Text           string
 	Class          string
@@ -129,7 +133,7 @@ type Fact struct {
 type Observation struct {
 	ID            int64 `modelg:"pk,computed"`
 	PartitionID   int64
-	ScopeID       optional.Optional[int64]
+	ScopeID       optional.Optional[string]
 	Text          string
 	Class         string
 	ScopeTagKey   string
@@ -186,7 +190,7 @@ type ObservationFact struct {
 }
 
 // An ArchivedObservation is a row of the observation archive. It names its
-// observation and its facts by identity and holds no foreign key, so a row
+// observation and its facts by ID and declares no foreign key, so a row
 // whose observation is gone still reads correctly. Facts is a JSON array of
 // fact identities.
 type ArchivedObservation struct {
@@ -201,7 +205,7 @@ type ArchivedObservation struct {
 type observationQueries interface {
 	InsertObservation(ctx context.Context, params *ObservationCreateParams) (*Observation, error)
 	SelectObservations(ctx context.Context, partitionID int64, observationIDs IDs) ([]*Observation, error)
-	SelectDirtyObservations(ctx context.Context, scopeID int64, class, key, value string, limit int64) ([]*Observation, error)
+	SelectDirtyObservations(ctx context.Context, scopeID, class, key, value string, limit int64) ([]*Observation, error)
 	InsertObservationFacts(ctx context.Context, observationID int64, facts IDs) error
 	DeleteObservationFacts(ctx context.Context, observationID int64, factIDs IDs) error
 	SelectObservationFacts(ctx context.Context, observationIDs IDs) ([]*ObservationFact, error)
@@ -333,14 +337,14 @@ type UnconsolidatedFact struct {
 type factQueries interface {
 	InsertFacts(ctx context.Context, chunkIDs IDs, texts, classes, origins Names,
 		observedAts Times, periodStarts, periodEnds Stamps, tokens IDs, scopeTagValues Names,
-		partitionID int64, scopeID optional.Optional[int64], state, scopeTagKey string) ([]int64, error)
+		partitionID int64, scopeID optional.Optional[string], state, scopeTagKey string) ([]int64, error)
 	SelectFacts(ctx context.Context, partitionID int64, factIDs IDs) ([]*Fact, error)
 	InsertFactTags(ctx context.Context, factIDs IDs, keys, values Names) error
 	InsertFactEntities(ctx context.Context, factIDs, entityIDs IDs) error
 	SelectFactTags(ctx context.Context, factIDs IDs) ([]*FactTag, error)
 	SelectFactEntities(ctx context.Context, factIDs IDs) ([]*FactEntity, error)
-	SelectUnconsolidatedFacts(ctx context.Context, model string, dimensions, scopeID int64, class, key, value string, after, watermark, limit int64) ([]*UnconsolidatedFact, error)
-	SelectHighestFact(ctx context.Context, scopeID int64) (int64, error)
+	SelectUnconsolidatedFacts(ctx context.Context, model string, dimensions int64, scopeID, class, key, value string, after, watermark, limit int64) ([]*UnconsolidatedFact, error)
+	SelectHighestFact(ctx context.Context, scopeID string) (int64, error)
 	SelectFactsOfChunks(ctx context.Context, chunkIDs IDs, state string) ([]*Fact, error)
 	MarkFactsMerged(ctx context.Context, state string, factIDs, intoFacts IDs, reasons Names) error
 	MarkFactsConsolidated(ctx context.Context, at time.Time, factIDs IDs) error
@@ -388,35 +392,6 @@ type entityQueries interface {
 	SearchEntityText(ctx context.Context, name string, partitionID, limit int64) ([]*Entity, error)
 }
 
-// A Scope is a row of the scopes table.
-//
-// The immutable fields are the ones no update of an application writes: the
-// partition, what the scope was created to select and to tag with, the state of
-// its backfill, which a backfill moves through a query of its own, and the times
-// of the record, which the store writes. What remains is what
-// [ScopeUpdateParams] holds.
-type Scope struct {
-	ID                        int64  `modelg:"pk,computed"`
-	PartitionID               int64  `modelg:"immutable"`
-	Kind                      int64  `modelg:"immutable"`
-	Key                       string `modelg:"immutable"`
-	Value                     string `modelg:"immutable"`
-	MatchPrefix               string
-	Name                      string
-	Description               string
-	ExtractionInstructions    string
-	ConsolidationInstructions string
-	ExtractionModel           string
-	ConsolidationModel        string
-	Labels                    []store.Label `modelg:"converter:json"`
-	ExtractionEnabled         bool
-	ConsolidationEnabled      bool
-	IngestWatermark           int64     `modelg:"immutable"`
-	BackfillPosition          int64     `modelg:"immutable"`
-	CreatedAt                 time.Time `modelg:"immutable"`
-	UpdatedAt                 time.Time `modelg:"immutable"`
-}
-
 // A DocumentTag is one tag of one document.
 type DocumentTag struct {
 	DocumentID int64
@@ -428,17 +403,6 @@ type DocumentTag struct {
 type Partition struct {
 	ID  int64 `modelg:"pk,computed"`
 	Key string
-}
-
-// A PartitionSort writes what a list of partitions is ordered by. The key of a
-// partition is unique, so one cursor names one partition.
-type PartitionSort int
-
-// PartitionByKey orders a list of partitions by the key of each.
-const PartitionByKey PartitionSort = iota
-
-func (s PartitionSort) SQLText(*modelg.SQLTexterContext) (string, error) {
-	return "p.key", nil
 }
 
 // stampKey writes a column of times as a text key of one width, in UTC, so a
@@ -460,7 +424,7 @@ func idKey(column string) string {
 type ConsolidationRun struct {
 	ID            int64 `modelg:"pk,computed"`
 	PartitionID   int64
-	ScopeID       optional.Optional[int64]
+	ScopeID       optional.Optional[string]
 	ScopeTagKey   string
 	ScopeTagValue string
 	Class         string
@@ -542,13 +506,13 @@ func (s RunSort) SQLText(*modelg.SQLTexterContext) (string, error) {
 
 type consolidationRunQueries interface {
 	InsertConsolidationRun(ctx context.Context, params *ConsolidationRunCreateParams) (*ConsolidationRun, error)
-	TrimConsolidationRuns(ctx context.Context, scopeID int64, class, key, value string, cap int64) error
+	TrimConsolidationRuns(ctx context.Context, scopeID, class, key, value string, cap int64) error
 	ListConsolidationRuns(ctx context.Context, sort RunSort, order Order, partitionID int64,
-		cursor optional.Optional[string], scopeID optional.Optional[int64],
+		cursor optional.Optional[string], scopeID optional.Optional[string],
 		from, before optional.Optional[time.Time], limit optional.Optional[int64],
 	) (PagedRowSet[ConsolidationRun, string], error)
 	CountConsolidationRuns(ctx context.Context, partitionID int64,
-		scopeID optional.Optional[int64], from, before optional.Optional[time.Time]) (int64, error)
+		scopeID optional.Optional[string], from, before optional.Optional[time.Time]) (int64, error)
 }
 
 type extractionRunQueries interface {
@@ -573,13 +537,13 @@ type Claimant struct {
 }
 
 // A FailedJob is a row of the failed_jobs table. It holds every column of the
-// job it was, the identity included, so it holds no computed key.
+// job it was, including the identity, so there is no computed key.
 type FailedJob struct {
 	ID               int64 `modelg:"pk"`
 	PartitionID      int64
 	Type             string
 	SubjectType      string
-	SubjectID        int64
+	SubjectID        string
 	Payload          []byte
 	Attempts         int64
 	LastFailedAt     optional.Optional[time.Time]
@@ -661,10 +625,6 @@ type partitionQueries interface {
 	SelectPartition(ctx context.Context, partitionID int64) (*Partition, error)
 	SelectPartitionByKey(ctx context.Context, key string) ([]int64, error)
 	InsertPartition(ctx context.Context, key string) (int64, error)
-	ListPartitions(ctx context.Context, sort PartitionSort, order Order,
-		cursor optional.Optional[string], limit optional.Optional[int64],
-	) (PagedRowSet[Partition, string], error)
-	CountPartitions(ctx context.Context) (int64, error)
 	DeletePartition(ctx context.Context, key string) ([]int64, error)
 	DeleteFailedJobsOfPartition(ctx context.Context, partitionID int64) error
 	DeleteObservationArchiveOfPartition(ctx context.Context, partitionID int64) error
@@ -696,28 +656,36 @@ type failedJobQueries interface {
 // for the extraction of one scope.
 type Extraction struct {
 	ChunkID   int64 `modelg:"pk"`
-	ScopeID   int64
+	ScopeID   string
 	CreatedAt time.Time
 	JobID     optional.Optional[int64]
 	BatchKey  optional.Optional[string]
 }
 
 type extractionQueries interface {
-	InsertDocumentPendingExtraction(ctx context.Context, documentID, unsliced int64, createdAt time.Time) error
-	InsertBackfillPendingExtraction(ctx context.Context, scopeID, partitionID, after, unsliced int64, createdAt time.Time) error
-	DeletePendingExtraction(ctx context.Context, chunkIDs, scopeIDs IDs) error
-	AssignExtractionBatches(ctx context.Context, chunks, tokens int64) error
+	InsertPlannedPendingExtraction(ctx context.Context, scopes string, partitionID int64,
+		createdAt time.Time) error
+	MarkDocumentsExtracted(ctx context.Context, partitionID int64) error
+	InsertBackfillPendingExtraction(ctx context.Context, scopes string, partitionID int64,
+		from optional.Optional[time.Time], createdAt time.Time) error
+	DeletePendingExtraction(ctx context.Context, chunkIDs IDs, scopeIDs Names) error
+	AssignExtractionBatches(ctx context.Context, scopes string, chunks, tokens int64) error
 	InsertPlannedExtractionJobs(ctx context.Context, jobType, subjectType string, now time.Time) ([]int64, error)
 	HoldPlannedExtraction(ctx context.Context) error
 	InsertExtractionConflicts(ctx context.Context, factIDs, chunkIDs IDs) error
 	DeleteExtractionConflicts(ctx context.Context, factIDs, chunkIDs IDs) error
-	AssignMergeBatches(ctx context.Context) error
+	AssignMergeBatches(ctx context.Context, scopes string) error
 	InsertPlannedMergeJobs(ctx context.Context, jobType, subjectType string, now time.Time) ([]int64, error)
 	HoldPlannedMerges(ctx context.Context) error
-	SelectConsolidationWork(ctx context.Context) ([]*PendingGroup, error)
-	SelectPartitionConsolidationWork(ctx context.Context, partitionID, scopeID int64) ([]*PendingGroup, error)
+	SelectPartitionConsolidationWork(ctx context.Context, scopes string, partitionID int64) ([]*PendingGroup, error)
 	InsertConsolidationJobs(ctx context.Context, jobType, subjectType string, now time.Time,
-		partitionIDs, scopeIDs IDs, tagKeys, tagValues, classes Names) ([]int64, error)
+		partitionIDs IDs, scopeIDs, tagKeys, tagValues, classes Names) ([]int64, error)
+
+	DeleteScopeObservations(ctx context.Context, scopeID string) error
+	DeleteScopeMergeJobs(ctx context.Context, scopeID string) error
+	DeleteScopeExtractionJobs(ctx context.Context, scopeID string) error
+	DeleteScopePendingExtraction(ctx context.Context, scopeID string) error
+	DeleteScopeFacts(ctx context.Context, scopeID string) error
 }
 
 // A PendingGroup is one consolidation group that holds work for a pass, with
@@ -725,7 +693,7 @@ type extractionQueries interface {
 type PendingGroup struct {
 	PartitionID   int64
 	PartitionKey  string
-	ScopeID       int64
+	ScopeID       string
 	ScopeTagKey   string
 	ScopeTagValue string
 	Class         string
@@ -751,7 +719,7 @@ type ChunkCost struct {
 // A SourceChunk is one chunk that came before or after another, with the time
 // and the speaker of the document it belongs to.
 //
-// A document that names no speaker holds null in both speaker columns, so they
+// A document with no speaker has null in both speaker columns, so they
 // are optional here and read as unset.
 type SourceChunk struct {
 	ID          int64 `modelg:"pk"`
@@ -779,7 +747,6 @@ type documentQueries interface {
 	SelectDocuments(ctx context.Context, documentIDs IDs) ([]*Document, error)
 	SelectDocument(ctx context.Context, documentID, partitionID int64) (*TaggedDocument, error)
 	SelectDocumentByExternalID(ctx context.Context, partitionID int64, externalID string) (*TaggedDocument, error)
-	SelectLatestDocumentID(ctx context.Context, partitionID int64) (int64, error)
 	ListDocuments(ctx context.Context, sort DocumentSort, order Order, partitionID int64,
 		cursor, conversation, tagKey, tagValue optional.Optional[string], search MemoryMatch,
 		limit optional.Optional[int64],
@@ -804,32 +771,11 @@ type chunkQueries interface {
 	SelectQueryTerms(ctx context.Context, config, text string) ([]string, error)
 }
 
-// A Schedule is a row of the periodic work that mnemonic runs.
-type Schedule struct {
-	Name      string `modelg:"pk"`
-	RunAfter  time.Time
-	ClaimedBy optional.Optional[int64]
-	ClaimedAt optional.Optional[time.Time]
-	Attempts  int64
-	LastRunAt optional.Optional[time.Time]
-	LastError string
-}
-
-type scheduleQueries interface {
-	InsertSchedule(ctx context.Context, name string, runAfter time.Time) error
-	ClaimSchedule(ctx context.Context, claimantID int64, now time.Time, name string) (*Schedule, error)
-	FinishSchedule(ctx context.Context, runAfter time.Time, attempts int64, now time.Time, lastError, name string, claimantID int64) (*Schedule, error)
-	ReleaseSchedule(ctx context.Context, name string, claimantID int64) (*Schedule, error)
-	ReleaseSchedulesOf(ctx context.Context, claimantID int64) error
-	ReleaseSchedulesOfAny(ctx context.Context, claimantIDs IDs) error
-	SelectSchedules(ctx context.Context) ([]*Schedule, error)
-}
-
 type jobQueries interface {
 	InsertJob(ctx context.Context, params *JobCreateParams) (*Job, error)
 	InsertDocumentChunkJobs(ctx context.Context, partitionID int64, type_, subjectType string,
 		payload []byte, createdAt time.Time, documentID int64) error
-	InsertUniqueJob(ctx context.Context, partitionID int64, type_, subjectType string, subjectID int64,
+	InsertUniqueJob(ctx context.Context, partitionID int64, type_, subjectType, subjectID string,
 		payload []byte, runAfter, createdAt time.Time, uniqueKey string) (*Job, error)
 	ClaimJobs(ctx context.Context, claimantID int64, now time.Time, types, partitions Names, limit int) ([]*Job, error)
 	ReleaseClaimsOf(ctx context.Context, claimantID int64) error
@@ -838,30 +784,7 @@ type jobQueries interface {
 	RetryClaimedJob(ctx context.Context, jobID, claimantID int64, lastFailedAt, runAfter time.Time, reason string) (*Job, error)
 	ReleaseClaimedJob(ctx context.Context, jobID, claimantID int64) (*Job, error)
 	SelectJob(ctx context.Context, jobID int64) (*Job, error)
-	CountJobsOfSubjects(ctx context.Context, type_, subjectType string, subjectIDs IDs) (int64, error)
-}
-
-type scopeQueries interface {
-	SelectScopes(ctx context.Context, partitionID int64) ([]*Scope, error)
-	SelectScope(ctx context.Context, scopeID, partitionID int64) (*Scope, error)
-	ListScopes(ctx context.Context, sort ScopeSort, order Order, partitionID int64,
-		cursor, search optional.Optional[string], limit optional.Optional[int64],
-	) (PagedRowSet[Scope, string], error)
-	CountScopes(ctx context.Context, partitionID int64, search optional.Optional[string]) (int64, error)
-	InsertScope(ctx context.Context, params *ScopeCreateParams) (*Scope, error)
-	// UpdateScope writes the fields that an update sets, reading the update of
-	// the store as it stands.
-	UpdateScope(ctx context.Context, scopeID, partitionID int64, updatedAt time.Time,
-		params *store.ScopeUpdate) (*Scope, error)
-	DeleteScope(ctx context.Context, scopeID, partitionID int64) error
-	DeleteScopeObservations(ctx context.Context, scopeID int64) error
-	DeleteScopeFacts(ctx context.Context, scopeID int64) error
-	DeleteScopeMergeJobs(ctx context.Context, scopeID int64) error
-	DeleteScopeExtractionJobs(ctx context.Context, scopeID int64) error
-	DeleteScopePendingExtraction(ctx context.Context, scopeID int64) error
-	ResetBackfill(ctx context.Context, watermark, scopeID, partitionID int64) error
-	CompleteBackfill(ctx context.Context, scopeID, partitionID int64) error
-	PSpace(ctx context.Context, search string) ([]int64, error)
+	CountJobsOfSubjects(ctx context.Context, type_, subjectType string, subjectIDs Names) (int64, error)
 }
 
 // An Order writes which way a list reads, and how a cursor compares against the
@@ -936,26 +859,6 @@ func (s ObservationSort) SQLText(*modelg.SQLTexterContext) (string, error) {
 	return "(" + stampKey("updated_at") + " || ':' || " + idKey("id") + ")", nil
 }
 
-// A ScopeSort writes what a list of scopes is ordered by.
-//
-// Each one ends in the identity of the scope, so the value is unique and one
-// cursor names one scope. The identity is written to a fixed width, because the
-// key is text and a number of two widths compares by its first character rather
-// than by its value. A timestamp is already one width and sorts as it stands.
-type ScopeSort int
-
-const (
-	ScopeByName ScopeSort = iota
-	ScopeByCreated
-)
-
-func (s ScopeSort) SQLText(*modelg.SQLTexterContext) (string, error) {
-	if s == ScopeByCreated {
-		return "(" + stampKey("created_at") + " || ':' || " + idKey("id") + ")", nil
-	}
-	return "(name || ':' || " + idKey("id") + ")", nil
-}
-
 // A PagedRow is one row of a list, with the cursor that names it and whether
 // any row follows it.
 //
@@ -1002,7 +905,7 @@ func (p PagedRowSet[T, C]) Rows() iter.Seq[*T] {
 
 // A FactSelection writes the condition that names the facts of one removal, as
 // a condition over the facts table. It holds the partition, and at most one of
-// the other fields is set. A selection that sets none of them names no fact.
+// the other fields is set. A selection with none of them set selects nothing.
 //
 // A list of identities is bound as one array, so the statement binds the same
 // count of values however many facts the list names.
@@ -1059,7 +962,7 @@ func (f FactSelection) SQLText(ctx *modelg.SQLTexterContext) (string, error) {
 // An ObservationSelection writes the condition that names the observations of
 // one removal, as a condition over the observations table. It holds the
 // partition, and at most one of the other fields is set. A selection that sets
-// none of them names no observation.
+// none of them selects nothing.
 //
 // A list of identities is bound as one array, the way a [FactSelection] binds
 // one. A tag is read through the index on the partition and the scope tag.
@@ -1096,7 +999,7 @@ func (o ObservationSelection) SQLText(ctx *modelg.SQLTexterContext) (string, err
 // to no entity and most facts link to none, so without the token the index over
 // the links would cover a fraction of the records that the index over the
 // bodies covers, and one term would be scored against two different numbers of
-// records. The token is an entity token, spelled so that it is no identity: a
+// records. The token is an entity token, spelled so that it is not an ID: a
 // real one is an "e" and a number. The body of a record is never empty, so the
 // index over it needs no such token and holds none.
 //
@@ -1221,7 +1124,7 @@ type TermCount struct {
 // A TimeWindow narrows a search to the records whose content falls in a stretch
 // of time, in nanoseconds. It holds From and stops short of Before.
 //
-// An end that holds no value is open: a From alone takes everything from then
+// An unset end is open: a From on its own takes everything from then
 // on, and a Before alone everything up to it. It is an [optional.Optional]
 // rather than a zero, because a zero is the first day of 1970 and a window may
 // ask for it.
@@ -1279,10 +1182,7 @@ func (w TimeWindow) covers(ctx *modelg.SQLTexterContext, name, table string) str
 type FactFilter struct {
 	Table string
 	Class string
-	Tags  []FactTag
-
-	// ScopeTags narrows to the facts whose scope tag is one of these.
-	ScopeTags []Tag
+	Tags  []TagMatch
 
 	// State narrows the search to the facts in one state. An empty state
 	// reads the facts in every state.
@@ -1314,37 +1214,18 @@ func (f FactFilter) SQLText(ctx *modelg.SQLTexterContext) (string, error) {
 			f.TimeWindow.said(ctx, "fact_said", table+".observed_at"),
 			f.TimeWindow.covers(ctx, "fact", table)))
 	}
-	if len(f.Tags) > 0 {
-		held := make([]string, 0, len(f.Tags))
-		for i, tag := range f.Tags {
-			held = append(held, fmt.Sprintf("(t.key = %s AND t.value = %s)",
-				ctx.Vars.CreatePlaceholder(fmt.Sprintf("tag_key_%d", i), tag.Key),
-				ctx.Vars.CreatePlaceholder(fmt.Sprintf("tag_value_%d", i), tag.Value)))
-		}
+	// Each row of fact_tags has one tag, so each match needs its own row: a
+	// condition over a single row could never match two keys. The values within
+	// a match are alternatives, so they go in that one condition.
+	for i, match := range f.Tags {
 		conditions = append(conditions, fmt.Sprintf(
-			"EXISTS (SELECT 1 FROM fact_tags t WHERE t.fact_id = %s.id AND (%s))",
-			table, strings.Join(held, " OR ")))
-	}
-	if len(f.ScopeTags) > 0 {
-		conditions = append(conditions, scopeTags(ctx, table, f.ScopeTags))
+			"EXISTS (SELECT 1 FROM fact_tags t WHERE t.fact_id = %s.id AND %s)",
+			table, matchOf(ctx, i, "tag", "t.key", "t.value", match)))
 	}
 	if len(conditions) == 0 {
 		return "1 = 1", nil
 	}
 	return strings.Join(conditions, " AND "), nil
-}
-
-// scopeTags returns the condition that the fact or the observation in a table
-// has one of the scope tags given. Both hold their scope tag in two columns of
-// their row.
-func scopeTags(ctx *modelg.SQLTexterContext, table string, tags []Tag) string {
-	held := make([]string, len(tags))
-	for i, tag := range tags {
-		held[i] = fmt.Sprintf("(%s.scope_tag_key = %s AND %s.scope_tag_value = %s)",
-			table, ctx.Vars.CreatePlaceholder(fmt.Sprintf("scope_key_%d", i), tag.Key),
-			table, ctx.Vars.CreatePlaceholder(fmt.Sprintf("scope_value_%d", i), tag.Value))
-	}
-	return "(" + strings.Join(held, " OR ") + ")"
 }
 
 // An ObservationFilter narrows a search of observations to a class and a set of
@@ -1355,12 +1236,7 @@ func scopeTags(ctx *modelg.SQLTexterContext, table string, tags []Tag) string {
 type ObservationFilter struct {
 	Table string
 	Class string
-	Tags  []Tag
-
-	// ScopeTags narrows to the observations whose scope tag is one of these.
-	// An observation holds no tag but its scope tag, so this narrows as Tags
-	// does.
-	ScopeTags []Tag
+	Tags  []TagMatch
 
 	// TimeWindow narrows to the observations that hold a fact said in a stretch
 	// of time, or whose period overlaps it.
@@ -1370,6 +1246,38 @@ type ObservationFilter struct {
 	// value under two leaves out nothing, because every observation holds a
 	// fact.
 	MinFacts int
+}
+
+// A TagMatch is one key a filter narrows by, and the values of that key to
+// accept. A row matches when it has the key with any one of those values, and a
+// filter accepts a row that matches all of its TagMatches.
+//
+// A match with no values matches nothing. The query keeps one shape either way:
+// narrowing by a key you have no value for reads nothing.
+type TagMatch struct {
+	Key    string
+	Values []string
+}
+
+// matchOf returns the condition for one match over a key column and a value
+// column: the key, and any one of the values.
+//
+// name prefixes the placeholders, because a query that uses a match in more
+// than one place needs its own placeholder in each.
+func matchOf(ctx *modelg.SQLTexterContext, i int, name, key, value string, match TagMatch) string {
+	if len(match.Values) == 0 {
+		return "1 = 0"
+	}
+	// Where placeholders bind by position, they take their values in the order
+	// they were created, so create the key before the values it sits beside in
+	// the text.
+	keyHeld := ctx.Vars.CreatePlaceholder(fmt.Sprintf("%s_key_%d", name, i), match.Key)
+	held := make([]string, len(match.Values))
+	for j, one := range match.Values {
+		held[j] = fmt.Sprintf("%s = %s", value,
+			ctx.Vars.CreatePlaceholder(fmt.Sprintf("%s_value_%d_%d", name, i, j), one))
+	}
+	return fmt.Sprintf("(%s = %s AND (%s))", key, keyHeld, strings.Join(held, " OR "))
 }
 
 // A Tag is one key and one value that a filter matches.
@@ -1405,17 +1313,12 @@ func (f ObservationFilter) SQLText(ctx *modelg.SQLTexterContext) (string, error)
 			f.TimeWindow.said(ctx, "observation_said", "said.observed_at"),
 			f.TimeWindow.covers(ctx, "observation", table)))
 	}
-	if len(f.Tags) > 0 {
-		held := make([]string, 0, len(f.Tags))
-		for i, tag := range f.Tags {
-			held = append(held, fmt.Sprintf("(%s.scope_tag_key = %s AND %s.scope_tag_value = %s)",
-				table, ctx.Vars.CreatePlaceholder(fmt.Sprintf("scope_key_%d", i), tag.Key),
-				table, ctx.Vars.CreatePlaceholder(fmt.Sprintf("scope_value_%d", i), tag.Value)))
-		}
-		conditions = append(conditions, "("+strings.Join(held, " OR ")+")")
-	}
-	if len(f.ScopeTags) > 0 {
-		conditions = append(conditions, scopeTags(ctx, table, f.ScopeTags))
+	// An observation has only its scope tag, so a filter of two keys never
+	// matches one. The values of a key are alternatives, and an observation
+	// matches when its tag is any of them.
+	for i, match := range f.Tags {
+		conditions = append(conditions, matchOf(ctx, i, "scope",
+			table+".scope_tag_key", table+".scope_tag_value", match))
 	}
 	if len(conditions) == 0 {
 		return "1 = 1", nil
@@ -1424,10 +1327,10 @@ func (f ObservationFilter) SQLText(ctx *modelg.SQLTexterContext) (string, error)
 }
 
 // A ChunkFilter narrows a search of chunks to a window of time. It is the
-// [FactFilter] of the chunks table, and it holds no class and no tags, because
+// [FactFilter] of the chunks table. It has no class and no tags, because
 // a chunk carries neither.
 //
-// A chunk holds no time of its own. The time is the day the document it came
+// A chunk has no time of its own. The time is the day the document it came
 // from was said, so the query joins that document and Table is the alias it
 // gives it.
 // A ChunkFilter narrows a search of chunks to a stretch of time and a set of
@@ -1438,7 +1341,7 @@ func (f ObservationFilter) SQLText(ctx *modelg.SQLTexterContext) (string, error)
 // the alias the query gives the documents table.
 type ChunkFilter struct {
 	Table      string
-	Tags       []FactTag
+	Tags       []TagMatch
 	TimeWindow TimeWindow
 }
 
@@ -1454,16 +1357,12 @@ func (f ChunkFilter) SQLText(ctx *modelg.SQLTexterContext) (string, error) {
 		conditions = append(conditions,
 			f.TimeWindow.said(ctx, "chunk_said", table+".said_at"))
 	}
-	if len(f.Tags) > 0 {
-		held := make([]string, 0, len(f.Tags))
-		for i, tag := range f.Tags {
-			held = append(held, fmt.Sprintf("(t.key = %s AND t.value = %s)",
-				ctx.Vars.CreatePlaceholder(fmt.Sprintf("chunk_tag_key_%d", i), tag.Key),
-				ctx.Vars.CreatePlaceholder(fmt.Sprintf("chunk_tag_value_%d", i), tag.Value)))
-		}
+	// Each row of document_tags has one tag, so each match needs its own row,
+	// as with the tags of a fact.
+	for i, match := range f.Tags {
 		conditions = append(conditions, fmt.Sprintf(
-			"EXISTS (SELECT 1 FROM document_tags t WHERE t.document_id = %s.id AND (%s))",
-			table, strings.Join(held, " OR ")))
+			"EXISTS (SELECT 1 FROM document_tags t WHERE t.document_id = %s.id AND %s)",
+			table, matchOf(ctx, i, "chunk_tag", "t.key", "t.value", match)))
 	}
 	if len(conditions) == 0 {
 		return "1 = 1", nil
@@ -1480,17 +1379,13 @@ func (f ChunkFilter) SQLText(ctx *modelg.SQLTexterContext) (string, error) {
 // states each of them against the row of the index, so one query serves every
 // kind.
 //
-// A chunk holds no class and no scope tag, so neither narrows a chunk.
+// A chunk has no class and no scope tag, so neither narrows a chunk.
 //
 // Table is the alias the query gives the memory_search table.
 type MemoryFilter struct {
 	Table string
 	Class string
-	Tags  []Tag
-
-	// ScopeTags narrows the fact rows and the observation rows of the index to
-	// the records whose scope tag is one of these.
-	ScopeTags []Tag
+	Tags  []TagMatch
 
 	// FactState narrows the fact rows of the index to the facts in one state.
 	// It leaves the observation rows, which hold no state. An empty state
@@ -1503,7 +1398,7 @@ type MemoryFilter struct {
 	MinFacts int
 
 	// TimeWindow narrows to the records whose content falls in a stretch of
-	// time. The index holds no date, so each kind is read through the row it
+	// time. The index does not store a date, so each kind is read through the row it
 	// names.
 	TimeWindow TimeWindow
 }
@@ -1558,40 +1453,42 @@ func (f MemoryFilter) SQLText(ctx *modelg.SQLTexterContext) (string, error) {
 		// of a tag in the text below asks for its own. A scope that names its
 		// variables, as PostgreSQL does, gives one number to both occurrences
 		// of one name and binds the value one time.
-		held := func(key, value string) string {
+		// The tags of a fact and of a chunk live in a join table with one tag
+		// per row, so each match needs its own row. An observation has only its
+		// scope tag, so a filter of two keys never matches one.
+		//
+		// A placeholder stands for one value in one place, so each use of a
+		// match below needs its own. Where placeholders are named, as in
+		// PostgreSQL, both uses of one name share a number and bind once.
+		joined := func(each func(i int, match TagMatch) string) string {
 			parts := make([]string, 0, len(f.Tags))
-			for i, tag := range f.Tags {
-				parts = append(parts, fmt.Sprintf("(%s = %s AND %s = %s)",
-					key, ctx.Vars.CreatePlaceholder(fmt.Sprintf("tag_key_%d", i), tag.Key),
-					value, ctx.Vars.CreatePlaceholder(fmt.Sprintf("tag_value_%d", i), tag.Value)))
+			for i, match := range f.Tags {
+				parts = append(parts, each(i, match))
 			}
-			return strings.Join(parts, " OR ")
+			return strings.Join(parts, " AND ")
 		}
-		facts := held("t.key", "t.value")
-		observations := held("ob.scope_tag_key", "ob.scope_tag_value")
-		chunks := held("dt.key", "dt.value")
+		facts := joined(func(i int, match TagMatch) string {
+			return fmt.Sprintf("EXISTS (SELECT 1 FROM fact_tags t"+
+				" WHERE t.fact_id = %s.fact_id AND %s)",
+				table, matchOf(ctx, i, "tag", "t.key", "t.value", match))
+		})
+		observations := joined(func(i int, match TagMatch) string {
+			return matchOf(ctx, i, "tag", "ob.scope_tag_key", "ob.scope_tag_value", match)
+		})
+		chunks := joined(func(i int, match TagMatch) string {
+			return fmt.Sprintf("EXISTS (SELECT 1 FROM document_tags dt"+
+				" WHERE dt.document_id = c.document_id AND %s)",
+				matchOf(ctx, i, "tag", "dt.key", "dt.value", match))
+		})
 		conditions = append(conditions, fmt.Sprintf(
-			"((%s.fact_id IS NOT NULL AND EXISTS ("+
-				"SELECT 1 FROM fact_tags t WHERE t.fact_id = %s.fact_id AND (%s)))"+
+			"((%s.fact_id IS NOT NULL AND %s)"+
 				" OR (%s.observation_id IS NOT NULL AND EXISTS ("+
 				"SELECT 1 FROM observations ob WHERE ob.id = %s.observation_id AND (%s)))"+
 				" OR (%s.chunk_id IS NOT NULL AND EXISTS ("+
-				"SELECT 1 FROM chunks c JOIN document_tags dt ON dt.document_id = c.document_id"+
-				" WHERE c.id = %s.chunk_id AND (%s))))",
-			table, table, facts,
+				"SELECT 1 FROM chunks c WHERE c.id = %s.chunk_id AND (%s))))",
+			table, facts,
 			table, table, observations,
 			table, table, chunks))
-	}
-	if len(f.ScopeTags) > 0 {
-		facts := scopeTags(ctx, "sf", f.ScopeTags)
-		observations := scopeTags(ctx, "sob", f.ScopeTags)
-		conditions = append(conditions, fmt.Sprintf(
-			"(%s.chunk_id IS NOT NULL"+
-				" OR (%s.fact_id IS NOT NULL AND EXISTS ("+
-				"SELECT 1 FROM facts sf WHERE sf.id = %s.fact_id AND %s))"+
-				" OR (%s.observation_id IS NOT NULL AND EXISTS ("+
-				"SELECT 1 FROM observations sob WHERE sob.id = %s.observation_id AND %s)))",
-			table, table, table, facts, table, table, observations))
 	}
 	if len(conditions) == 0 {
 		return "1 = 1", nil
@@ -1621,7 +1518,7 @@ type EmbeddingFilter struct {
 	MinFacts int
 
 	// Tags narrows to the records that hold one of these.
-	Tags []Tag
+	Tags []TagMatch
 
 	TimeWindow TimeWindow
 }
@@ -1673,17 +1570,27 @@ func (f EmbeddingFilter) SQLText(ctx *modelg.SQLTexterContext) (string, error) {
 		// The tags of a row are a JSON array of [key, value] pairs, and the
 		// match asks whether the array holds a whole pair, so a match never
 		// meets the key of one pair and the value of another.
-		held := make([]string, len(f.Tags))
-		for i, tag := range f.Tags {
-			// The type of a parameter is read from where it sits, and a
-			// builder of JSON takes a value of any type, so each one names
-			// the type it is.
-			held[i] = fmt.Sprintf(
-				"%s.tags @> jsonb_build_array(jsonb_build_array(%s::text, %s::text))", table,
-				ctx.Vars.CreatePlaceholder(fmt.Sprintf("tag_key_%d", i), tag.Key),
-				ctx.Vars.CreatePlaceholder(fmt.Sprintf("tag_value_%d", i), tag.Value))
+		// The values of one match are alternatives, and the matches are
+		// requirements.
+		held := make([]string, 0, len(f.Tags))
+		for i, match := range f.Tags {
+			if len(match.Values) == 0 {
+				held = append(held, "1 = 0")
+				continue
+			}
+			any := make([]string, len(match.Values))
+			for j, value := range match.Values {
+				// A parameter's type is inferred from where it appears, and a
+				// JSON builder accepts any type, so each one is cast
+				// explicitly.
+				any[j] = fmt.Sprintf(
+					"%s.tags @> jsonb_build_array(jsonb_build_array(%s::text, %s::text))", table,
+					ctx.Vars.CreatePlaceholder(fmt.Sprintf("tag_key_%d_%d", i, j), match.Key),
+					ctx.Vars.CreatePlaceholder(fmt.Sprintf("tag_value_%d_%d", i, j), value))
+			}
+			held = append(held, "("+strings.Join(any, " OR ")+")")
 		}
-		conditions = append(conditions, "("+strings.Join(held, " OR ")+")")
+		conditions = append(conditions, "("+strings.Join(held, " AND ")+")")
 	}
 	if f.TimeWindow.set() {
 		held, err := f.timeWindow(ctx, table)

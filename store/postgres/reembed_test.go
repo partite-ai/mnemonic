@@ -42,7 +42,6 @@ func engineWith(t *testing.T, s *Store, active, pending embedding.Embedder) *mne
 	t.Helper()
 	opts := []mnemonic.Option{
 		mnemonic.WithEmbedder(active),
-		mnemonic.WithWorkers(2),
 		mnemonic.WithWorkFailurePolicy(quiet),
 	}
 	if pending != nil {
@@ -53,7 +52,7 @@ func engineWith(t *testing.T, s *Store, active, pending embedding.Embedder) *mne
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	return e
 }
 
@@ -65,12 +64,12 @@ func ingested(t *testing.T, s *Store, e *mnemonic.Engine, text string, into ...m
 	if len(into) > 0 {
 		p = into[0]
 	}
-	prepareIn(t, e, p)
+	prepareIn(t, p)
 	if _, err := e.Ingest(t.Context(), p, mnemonic.DocumentInput{},
 		strings.NewReader(text)); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	waitFor(t, "the embedding work to leave the queue", func() bool {
+	waitFor(t, e, "the embedding work to leave the queue", func() bool {
 		return count(t, s, `SELECT count(*) FROM jobs WHERE type = 'embed'`) == 0
 	})
 }
@@ -114,7 +113,7 @@ func TestReembedWritesTheNewFormatForEveryRecordThatLacksIt(t *testing.T) {
 	first := engineWith(t, s, namedEmbedder{"old", 3}, nil)
 	ingested(t, s, first, "Bob moved to San Francisco in March.")
 	ingested(t, s, first, "Jane moved to Porto in May.", "other")
-	if err := first.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := first.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text: "Bob prefers tea", Class: mnemonic.ClassWorld,
 	}); err != nil {
 		t.Fatalf("WriteFact() = %v", err)
@@ -125,14 +124,14 @@ func TestReembedWritesTheNewFormatForEveryRecordThatLacksIt(t *testing.T) {
 		t.Fatalf("%d records hold the old format, want the chunks and the fact", records)
 	}
 
-	// The utility holds no embedder of its own, and a batch of one makes it
+	// The utility has no embedder of its own, and a batch of one makes it
 	// read the store one record at a time.
-	e, err := mnemonic.New(s, mnemonic.WithoutWork(), mnemonic.WithEmbedBatch(1))
+	e, err := mnemonic.New(s, mnemonic.WithEmbedBatch(1))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	got, err := e.Reembed(t.Context(), namedEmbedder{"new", 4})
 	if err != nil {
 		t.Fatalf("Reembed() = %v", err)
@@ -167,12 +166,12 @@ func TestReembedLeavesARefusedRecordAndGoesOn(t *testing.T) {
 	}
 	first.Close(false)
 
-	e, err := mnemonic.New(s, mnemonic.WithoutWork())
+	e, err := mnemonic.New(s)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	got, err := e.Reembed(t.Context(), refusingEmbedder{namedEmbedder{"new", 4}, "too long."})
 	if err != nil {
 		t.Fatalf("Reembed() = %v", err)
@@ -209,7 +208,7 @@ func TestReembedPassesOverARecordThatHoldsNoEmbedding(t *testing.T) {
 	}
 }
 
-// A chunk whose embedding work never ran holds no vector at all, and so does a
+// A chunk whose embedding work never ran has no vector at all, and so does a
 // fact written while the engine had no embedder. A re-embed reads both: a chunk
 // because the document it came from asks for an embedding, and a fact because
 // every fact takes one. The work that was lost is made good rather than left
@@ -219,16 +218,16 @@ func TestReembedWritesTheFormatForARecordThatHoldsNoVector(t *testing.T) {
 
 	// An engine with no embedder writes a document and a fact. The embedding
 	// work of the chunks stays in the queue, so nothing holds a vector.
-	first, err := mnemonic.New(s, mnemonic.WithoutWork())
+	first, err := mnemonic.New(s)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
-	prepare(t, first)
+	prepare(t)
 	if _, err := first.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to San Francisco in March.")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	if err := first.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := first.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text: "Bob prefers tea", Class: mnemonic.ClassWorld,
 	}); err != nil {
 		t.Fatalf("WriteFact() = %v", err)
@@ -239,12 +238,12 @@ func TestReembedWritesTheFormatForARecordThatHoldsNoVector(t *testing.T) {
 	}
 	want := count(t, s, `SELECT count(*) FROM chunks`) + count(t, s, `SELECT count(*) FROM facts`)
 
-	e, err := mnemonic.New(s, mnemonic.WithoutWork())
+	e, err := mnemonic.New(s)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	got, err := e.Reembed(t.Context(), namedEmbedder{"new", 4})
 	if err != nil {
 		t.Fatalf("Reembed() = %v", err)
@@ -299,14 +298,12 @@ func TestCleanupEmbeddingsRemovesTheFormatsNoEmbedderProduces(t *testing.T) {
 
 func TestAPendingEmbedderOfTheFormatTheActiveOneProducesIsAFault(t *testing.T) {
 	s := open(t)
-	_, err := mnemonic.New(s, mnemonic.WithoutWork(),
-		mnemonic.WithEmbedder(namedEmbedder{"old", 3}),
+	_, err := mnemonic.New(s, mnemonic.WithEmbedder(namedEmbedder{"old", 3}),
 		mnemonic.WithPendingEmbedder(namedEmbedder{"old", 3}))
 	if err == nil {
 		t.Error("New() = nil, want an error for two embedders of one format")
 	}
-	_, err = mnemonic.New(s, mnemonic.WithoutWork(),
-		mnemonic.WithPendingEmbedder(namedEmbedder{"new", 4}))
+	_, err = mnemonic.New(s, mnemonic.WithPendingEmbedder(namedEmbedder{"new", 4}))
 	if err == nil {
 		t.Error("New() = nil, want an error for a pending embedder and no embedder")
 	}
@@ -315,14 +312,14 @@ func TestAPendingEmbedderOfTheFormatTheActiveOneProducesIsAFault(t *testing.T) {
 func TestAFactTakesEveryFormatTheEngineWrites(t *testing.T) {
 	s := open(t)
 	e := engineWith(t, s, namedEmbedder{"old", 3}, namedEmbedder{"new", 4})
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text:       "Bob prefers meetings in the morning",
 		Class:      mnemonic.ClassExperience,
 		ObservedAt: time.Now(),
 	}); err != nil {
 		t.Fatalf("WriteFact() = %v", err)
 	}
-	waitFor(t, "the embedding work to leave the queue", func() bool {
+	waitFor(t, e, "the embedding work to leave the queue", func() bool {
 		return count(t, s, `SELECT count(*) FROM jobs WHERE type = 'embed'`) == 0
 	})
 	if got := count(t, s,
@@ -334,8 +331,7 @@ func TestAFactTakesEveryFormatTheEngineWrites(t *testing.T) {
 func TestExtractionWritesEveryFormatAsItWritesTheFact(t *testing.T) {
 	s := open(t)
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world"},
-	), mnemonic.DocumentInput{Indexing: mnemonic.IndexNone}, "Bob moved to Lisbon.",
+		factOut{Text: "Bob moved to Lisbon", Class: "world"}), mnemonic.DocumentInput{Indexing: mnemonic.IndexNone}, "Bob moved to Lisbon.",
 		mnemonic.WithEmbedder(namedEmbedder{"old", 3}),
 		mnemonic.WithPendingEmbedder(namedEmbedder{"new", 4}))
 
@@ -351,7 +347,7 @@ func TestExtractionWritesEveryFormatAsItWritesTheFact(t *testing.T) {
 }
 
 // a racingEmbedder is a namedEmbedder that runs a write of another process the
-// first time it is asked for vectors, while the re-embed holds no transaction.
+// first time it is asked for vectors, while the re-embed has no transaction.
 type racingEmbedder struct {
 	namedEmbedder
 	once *sync.Once
@@ -444,12 +440,12 @@ func TestReembedWritesNoVectorOfTextARecordNoLongerHolds(t *testing.T) {
 					}
 				},
 			}
-			e, err := mnemonic.New(s, mnemonic.WithoutWork())
+			e, err := mnemonic.New(s)
 			if err != nil {
 				t.Fatalf("New() = %v", err)
 			}
 			t.Cleanup(func() { e.Close(false) })
-			prepare(t, e)
+			prepare(t)
 			got, err := e.Reembed(t.Context(), em)
 			if err != nil {
 				t.Fatalf("Reembed() = %v", err)

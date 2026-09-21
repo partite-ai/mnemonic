@@ -15,6 +15,25 @@ import (
 // number.
 const DefaultCandidates = 200
 
+// A TagMatch is one key a recall narrows by, and the values of that key to
+// accept.
+//
+// A record matches when it has the key with any one of those values. So the
+// values within a match are alternatives, and a record must match every
+// TagMatch of the recall.
+type TagMatch struct {
+	Key string
+
+	// Values are the values of Key to accept. A match with no values matches
+	// nothing.
+	Values []string
+}
+
+// MatchTag returns a match for one key and the values given.
+func MatchTag(key string, values ...string) TagMatch {
+	return TagMatch{Key: key, Values: values}
+}
+
 // RecallQuery states what a recall looks for.
 type RecallQuery struct {
 	// Query is the text to search for. If empty, it only searches for chunks in
@@ -33,29 +52,24 @@ type RecallQuery struct {
 	// kind that the store holds.
 	Types []RecordType
 
-	// Tags widen the result: a record matches when it carries any one of them.
-	// An empty Tags matches every record of the partition.
+	// Tags narrow the result: a record is returned when it matches every one
+	// of them, and it matches one when it has that key with any of its values.
+	// So more tags return fewer records, and more values within a tag return
+	// more. Empty Tags returns every record of the partition.
 	//
-	// The tag of a scope is matched here like any other tag. A fact of an
-	// unsliced scope that came from a document tagged user:bob carries
-	// user:bob, and a recall of that tag returns it. [RecallQuery.ScopeTags] is
-	// what narrows to the records a scope produced.
-	Tags []Tag
-
-	// ScopeTags narrows the facts and the observations to the ones that a scope
-	// produced for one value of its key: the records whose scope tag is one of
-	// these, such as user:bob. A record matches when its scope tag is any one
-	// of them, so more scope tags return more records. An empty ScopeTags
-	// takes every scope.
+	// A request tagged team:engineering and team:ui reads the records of either
+	// team under one key; a request tagged company:acme and user:bob reads the
+	// records that have both keys. Use [MatchTag] to build one.
 	//
-	// It narrows no chunk. A scope reads a chunk and produces none, so a chunk
-	// has no scope tag.
+	// The tag that a scope applies is matched here like any other tag, and it
+	// is how a recall narrows to what one scope produced. A scope names the
+	// key it writes, which is its own and need not be a key the content
+	// carries, so a recall of that key reads the records of the passes whose
+	// values it names.
 	//
-	// A recall that sets both returns the records that match both: a scope
-	// tag of ScopeTags, and a tag of Tags. A store can keep the records of one
-	// scope tag together, so a recall that names its scopes can be the cheapest
-	// one to search.
-	ScopeTags []Tag
+	// An observation carries its scope tag and no other, so a recall of two
+	// keys never matches an observation.
+	Tags []TagMatch
 
 	// Class narrows to world claims or to experience claims. The zero Class
 	// takes both.
@@ -164,7 +178,7 @@ type Boosts struct {
 	//
 	// The lift multiplies what the searches said, so it settles which of two
 	// records to keep and it never puts a turn in a recall that no search
-	// returned. A recall that names no conversation has no turn to read, and a
+	// returned. A recall that has no conversation has no turn to read, and a
 	// recall with no query runs no search and applies no boost at all: it
 	// answers with the turns that the budget holds, and [Engine.Recall] gives
 	// that read.
@@ -183,7 +197,7 @@ func DefaultBoosts() Boosts { return Boosts{Recency: 0.10, Origin: 0.05} }
 func BoostTurns() Boosts { return Boosts{Turn: 0.5, TurnsBack: DefaultRecentTurns} }
 
 // DefaultRecentTurns is how many turns back a recall treats as recent when
-// [Boosts.TurnsBack] names no other number.
+// [Boosts.TurnsBack] does not set another number.
 //
 // It is short. The turn boost is there to settle which of two matches to keep,
 // and a window that reaches far back lifts turns that are old and barely
@@ -268,8 +282,7 @@ func (e *Engine) Recall(ctx context.Context, p Partition, q RecallQuery, opts ..
 
 	filter := store.RecallFilter{
 		Types:        sliceOf(q.Types, func(t RecordType) store.RecordType { return store.RecordType(t) }),
-		Tags:         storeTags(q.Tags),
-		ScopeTags:    storeTags(q.ScopeTags),
+		Tags:         storeMatches(q.Tags),
 		Class:        store.Class(q.Class),
 		Conversation: store.ConversationID(q.Conversation),
 		TimeWindow:   storeWindow(q.TimeWindow),
@@ -380,8 +393,8 @@ func (e *Engine) Recall(ctx context.Context, p Partition, q RecallQuery, opts ..
 // any other.
 //
 // Tags and TimeWindow narrow the chunks as they narrow a search of chunks: by
-// the tags and the time of the document of each chunk. ScopeTags, Class and
-// Timelines narrow no chunk, so they narrow nothing here.
+// the tags and the time of the document of each chunk. Class and Timelines
+// narrow no chunk, so they narrow nothing here.
 func (e *Engine) turns(ctx context.Context, p Partition, q RecallQuery, out *Recall[Memory]) error {
 	ctx, done := trace.Start(ctx, "the turns of a conversation")
 	defer done()
@@ -394,7 +407,7 @@ func (e *Engine) turns(ctx context.Context, p Partition, q RecallQuery, out *Rec
 	if err := e.store.Read(ctx, store.Partition(p), func(ctx context.Context, tx store.ReadTx) error {
 		var err error
 		costs, err = tx.RecentChunks(ctx, store.ConversationID(q.Conversation), 0, store.RecallFilter{
-			Tags:       storeTags(q.Tags),
+			Tags:       storeMatches(q.Tags),
 			TimeWindow: storeWindow(q.TimeWindow),
 		})
 		return err

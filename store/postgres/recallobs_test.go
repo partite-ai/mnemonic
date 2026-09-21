@@ -19,7 +19,7 @@ func consolidatedInto(t *testing.T, s *Store, answer func(a *ask) (any, error), 
 	c := &fakeModel{answer: answer}
 	e := consolidating(t, s, append(opts, consolidatesWith(c))...)
 	defer e.Close(false)
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 }

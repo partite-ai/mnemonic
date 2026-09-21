@@ -2,24 +2,52 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
 
+	"github.com/partite-ai/modelg"
+
 	"github.com/partite-ai/mnemonic/store"
 	"github.com/partite-ai/mnemonic/store/postgres/models"
 )
+
+// vectorDDL holds one connection of the store's database, which is what an
+// index build runs on.
+func vectorDDL(t *testing.T, s *Store) (*sql.Conn, func()) {
+	t.Helper()
+	db, err := openDatabase(t, s)
+	if err != nil {
+		t.Fatalf("open the database of the store: %v", err)
+	}
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		db.Close()
+		t.Fatalf("hold a connection: %v", err)
+	}
+	return conn, func() {
+		conn.Close()
+		db.Close()
+	}
+}
+
+// buildVectorIndex builds the index over the vectors of one width, the way the
+// migrations build it.
+func buildVectorIndex(t *testing.T, s *Store, dimensions int) error {
+	t.Helper()
+	conn, release := vectorDDL(t, s)
+	defer release()
+	return ensureVectorIndex(t.Context(), conn, dimensions)
+}
 
 // indexedVectors reports whether the index over the vectors of one width is
 // there and was built to the end.
 func indexedVectors(t *testing.T, s *Store, dimensions int) bool {
 	t.Helper()
-	conn, err := s.pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatalf("hold a connection: %v", err)
-	}
-	defer conn.Release()
+	conn, release := vectorDDL(t, s)
+	defer release()
 	valid, found, err := vectorIndexState(t.Context(), conn, vectorIndexName(dimensions))
 	if err != nil {
 		t.Fatalf("read the state of the index: %v", err)
@@ -50,12 +78,11 @@ func spreadVectors(t *testing.T, s *Store, n int) {
 // would produce in the time a test has.
 func bulkVectors(t *testing.T, s *Store, n int) {
 	t.Helper()
-	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.CreatePartition(ctx)
-	}); err != nil {
+	if _, err := s.db.Exec(t.Context(),
+		`INSERT INTO partitions (key) VALUES ('tenant') ON CONFLICT (key) DO NOTHING`); err != nil {
 		t.Fatalf("write the partition: %v", err)
 	}
-	if _, err := s.pool.Exec(t.Context(), `
+	if _, err := s.db.Exec(t.Context(), `
 		INSERT INTO embeddings (partition_id, subject_type, model, dimensions,
 		                        scope_key, scope_value, class, subject_id,
 		                        active, facts, tags, embedding)
@@ -73,7 +100,7 @@ func bulkVectors(t *testing.T, s *Store, n int) {
 // whether an index is worth reading.
 func analyzeEmbeddings(t *testing.T, s *Store) {
 	t.Helper()
-	if _, err := s.pool.Exec(t.Context(), "ANALYZE embeddings"); err != nil {
+	if _, err := s.db.Exec(t.Context(), "ANALYZE embeddings"); err != nil {
 		t.Fatalf("ANALYZE embeddings = %v", err)
 	}
 }
@@ -82,8 +109,8 @@ func analyzeEmbeddings(t *testing.T, s *Store) {
 func testPartition(t *testing.T, s *Store) int64 {
 	t.Helper()
 	var out int64
-	if err := s.pool.QueryRow(t.Context(),
-		`SELECT id FROM partitions WHERE key = 'tenant'`).Scan(&out); err != nil {
+	if err := rowOf(t.Context(), s.db,
+		`SELECT id FROM partitions WHERE key = 'tenant'`, &out); err != nil {
 		t.Fatalf("read the partition: %v", err)
 	}
 	return out
@@ -134,15 +161,15 @@ func TestAVectorIndexIsBuiltAndFoundAgain(t *testing.T) {
 	if indexedVectors(t, s, 3) {
 		t.Fatal("the index is there before it was built")
 	}
-	if err := s.EnsureVectorIndex(t.Context(), 3); err != nil {
-		t.Fatalf("EnsureVectorIndex() = %v", err)
+	if err := buildVectorIndex(t, s, 3); err != nil {
+		t.Fatalf("buildVectorIndex() = %v", err)
 	}
 	if !indexedVectors(t, s, 3) {
 		t.Error("the index was not built")
 	}
 	// A second call finds it built and does nothing.
-	if err := s.EnsureVectorIndex(t.Context(), 3); err != nil {
-		t.Fatalf("EnsureVectorIndex() again = %v", err)
+	if err := buildVectorIndex(t, s, 3); err != nil {
+		t.Fatalf("buildVectorIndex() again = %v", err)
 	}
 	if !indexedVectors(t, s, 3) {
 		t.Error("the second call removed the index")
@@ -166,15 +193,15 @@ func TestAStoreBuildsTheVectorIndexItWasOpenedWith(t *testing.T) {
 // vectors by reading the ones a filter allows.
 func TestAVectorTooWideForAnIndexIsRefused(t *testing.T) {
 	s := open(t)
-	err := s.EnsureVectorIndex(t.Context(), MaxIndexedDimensions+1)
+	err := buildVectorIndex(t, s, MaxIndexedDimensions+1)
 	if err == nil {
-		t.Fatal("EnsureVectorIndex() took a width no index covers")
+		t.Fatal("buildVectorIndex() took a width no index covers")
 	}
 	if !strings.Contains(err.Error(), "at most") {
-		t.Errorf("EnsureVectorIndex() = %v, want the width an index covers", err)
+		t.Errorf("buildVectorIndex() = %v, want the width an index covers", err)
 	}
-	if err := s.EnsureVectorIndex(t.Context(), 0); err == nil {
-		t.Error("EnsureVectorIndex() took a width of zero")
+	if err := buildVectorIndex(t, s, 0); err == nil {
+		t.Error("buildVectorIndex() took a width of zero")
 	}
 }
 
@@ -187,8 +214,8 @@ func TestASearchByMeaningReadsTheVectorIndex(t *testing.T) {
 	if got := planOf(t, s, searchFormat.Dimensions); strings.Contains(got, vectorIndexName(3)) {
 		t.Errorf("a search read an index that is not there:\n%s", got)
 	}
-	if err := s.EnsureVectorIndex(t.Context(), searchFormat.Dimensions); err != nil {
-		t.Fatalf("EnsureVectorIndex() = %v", err)
+	if err := buildVectorIndex(t, s, searchFormat.Dimensions); err != nil {
+		t.Fatalf("buildVectorIndex() = %v", err)
 	}
 	analyzeEmbeddings(t, s)
 	got := planOf(t, s, searchFormat.Dimensions)
@@ -222,8 +249,8 @@ func TestTheVectorIndexReturnsWhatTheSearchWithoutOneReturns(t *testing.T) {
 	if len(without) != 10 {
 		t.Fatalf("a search without an index returned %d records, want 10", len(without))
 	}
-	if err := s.EnsureVectorIndex(t.Context(), searchFormat.Dimensions); err != nil {
-		t.Fatalf("EnsureVectorIndex() = %v", err)
+	if err := buildVectorIndex(t, s, searchFormat.Dimensions); err != nil {
+		t.Fatalf("buildVectorIndex() = %v", err)
 	}
 	analyzeEmbeddings(t, s)
 
@@ -245,8 +272,8 @@ func TestTheVectorIndexReturnsWhatTheSearchWithoutOneReturns(t *testing.T) {
 func TestASearchNarrowedToFewRecordsDoesNotReadTheIndex(t *testing.T) {
 	s := open(t)
 	bulkVectors(t, s, 20000)
-	if err := s.EnsureVectorIndex(t.Context(), searchFormat.Dimensions); err != nil {
-		t.Fatalf("EnsureVectorIndex() = %v", err)
+	if err := buildVectorIndex(t, s, searchFormat.Dimensions); err != nil {
+		t.Fatalf("buildVectorIndex() = %v", err)
 	}
 	analyzeEmbeddings(t, s)
 
@@ -278,28 +305,13 @@ func TestASearchNarrowedToFewRecordsDoesNotReadTheIndex(t *testing.T) {
 	}
 }
 
-// A search over an index walks further where the filter refuses what it found,
-// so a recall narrowed by a scope tag or a stretch of time still returns the
-// records it asked for. The settings of the session are what say so.
-func TestTheSessionIsSetUpForASearchOverAnIndex(t *testing.T) {
-	s := open(t, WithVectorSearchDepth(123))
-	var scan, depth string
-	if err := s.read(t.Context(), func(ctx context.Context, c *conn) error {
-		for row, err := range c.Query(ctx,
-			`SELECT current_setting('hnsw.iterative_scan'), current_setting('hnsw.ef_search')`) {
-			if err != nil {
-				return err
-			}
-			return row.Scan(&scan, &depth)
+// rowOf reads the one row a query returns.
+func rowOf(ctx context.Context, db modelg.DB, query string, dest ...any) error {
+	for row, err := range db.Query(ctx, query) {
+		if err != nil {
+			return err
 		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read the settings of the session: %v", err)
+		return row.Scan(dest...)
 	}
-	if scan != "relaxed_order" {
-		t.Errorf("the iterative scan is %q, want relaxed_order", scan)
-	}
-	if depth != "123" {
-		t.Errorf("the depth of a search is %q, want the 123 the store was opened with", depth)
-	}
+	return sql.ErrNoRows
 }

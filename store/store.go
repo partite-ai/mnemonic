@@ -27,17 +27,6 @@ var (
 	// second ingest under one key has no meaning and mnemonic refuses it.
 	ErrDuplicateExternalID = errors.New("mnemonic: external id already in use")
 
-	// ErrPartitionExists reports a create of a partition that the store already
-	// holds. Nothing is written.
-	ErrPartitionExists = errors.New("mnemonic: partition already exists")
-
-	// ErrDuplicateScopeKey reports a scope whose tag another scope of the
-	// partition already applies. Two scopes that applied one tag would make the
-	// scope of a record ambiguous. A sliced scope claims its key with no value,
-	// so a partition holds one sliced scope for each key, and two unsliced
-	// scopes share a key when their values differ.
-	ErrDuplicateScopeKey = errors.New("mnemonic: scope key already in use")
-
 	// ErrObservationChanged reports a write built from a state of an
 	// observation that a later write changed. The call that returns it writes
 	// nothing.
@@ -92,8 +81,6 @@ type Store interface {
 
 // A ReadTx reads the records of one partition.
 type ReadTx interface {
-	PartitionReader
-	ScopeReader
 	DocumentReader
 	FactReader
 	ObservationReader
@@ -108,8 +95,8 @@ type ReadTx interface {
 // carries commits together, or none of them does.
 type WriteTx interface {
 	ReadTx
+	ExtractionPlanner
 
-	PartitionWriter
 	ScopeWriter
 	DocumentWriter
 	FactWriter
@@ -129,8 +116,6 @@ type WriteTx interface {
 // mnemonic has still to do and the list of tenants it does it for, neither of
 // which belongs inside a tenant.
 type SystemReadTx interface {
-	ScheduleReader
-
 	// ListFailedJobs returns one page of the jobs that were abandoned.
 	//
 	// A store orders them by something unique, so one cursor names one job and
@@ -140,12 +125,6 @@ type SystemReadTx interface {
 	// CountFailedJobs returns how many abandoned jobs the search matches, over
 	// every page. It reads what narrows the search and nothing else.
 	CountFailedJobs(ctx context.Context, s FailedJobSearch) (int, error)
-
-	// ListPartitions returns one page of the partitions the store holds.
-	ListPartitions(ctx context.Context, s PartitionSearch) (page.Set[Partition], error)
-
-	// CountPartitions returns how many partitions the store holds.
-	CountPartitions(ctx context.Context) (int, error)
 
 	// RecordsWithoutEmbedding returns up to limit records of one kind, of every
 	// partition, that hold no embedding in the format given, each with its
@@ -167,9 +146,6 @@ type SystemReadTx interface {
 // commits together, or none of them does.
 type SystemWriteTx interface {
 	SystemReadTx
-	ScheduleWriter
-	ExtractionPlanner
-	ConsolidationPlanner
 
 	// RequeueFailedJobs puts abandoned jobs back in the queue, with their
 	// attempts reset.
@@ -185,7 +161,7 @@ type SystemWriteTx interface {
 	// DeletePartition removes a partition and every record it holds: its
 	// scopes, its documents and the chunks of them, its facts, its
 	// observations, its entities, and the work that its records were waiting
-	// for. It returns [ErrNotFound] when the store holds no such partition.
+	// for. It returns [ErrNotFound] when the store has no such partition.
 	//
 	// An application removes a partition that nothing writes to. A write that
 	// this removal passed fails, because mnemonic writes no partition record

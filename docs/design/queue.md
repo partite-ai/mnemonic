@@ -105,52 +105,36 @@ the work is one statement whatever the set comes to, so nothing is left for a
 later run. Every store therefore holds the rules of packing, and the store
 interface states them, so two stores pack one set into the same jobs.
 
-## Periodic work
+## Planning
 
-Two kinds of work run on a clock rather than from a write: the planning of
-extraction, which packs the chunks that wait into batches and turns the
-conflicts that are ready into merges, and the planning of consolidation, which
-finds the groups that hold work and queues one pass for each. Both read every
-partition and belong to none, so a **schedule** sits beside the queue with the
-abandoned jobs and the partitions themselves.
+Two kinds of work come from a planning run rather than from a write: the
+planning of extraction, which packs the chunks that wait into batches and turns
+the conflicts that are ready into merges, and the planning of consolidation,
+which finds the groups that hold work and queues one pass for each.
 
-A schedule is one row for each kind, and it holds when that work runs next. It
-is not a job: a job names the partition its work is for and the record it is
-about, and it can be abandoned to the failed table. Periodic work has neither,
-and the row is the schedule, so abandoning it would end the work for good.
+The application calls both, for one partition, with the scopes of that
+partition. Mnemonic holds no clock and no schedule: it plans when it is asked.
 
-The row is the token and the claim on it is the lock. A process takes the
-schedule whose time has come and that nobody holds, so one tick makes one run
-however many processes ask. A process that dies leaves the row claimed at a
-tick in the past; the liveness rules below free it with the jobs of that
-claimant, and it runs at once.
+Neither run calls a model, so a process that holds no model still plans, and the
+work it queues is claimed by the processes that hold the models that work needs.
 
-The times are fixed points of the clock, and not a wait after the last run. A
-tick that arrives while a run is in flight is dropped, and a run that spans
-several ticks makes none of them up: the next run is the first tick after it
-finished. A run plans everything that waits, so no run asks for another at once
-and the tick is what says how often a sweep runs.
-
-A run that fails waits for the later of the next tick and the backoff of its
-attempts, so periodic work keeps to the clock while it is healthy and stops
-filling the log when it is not.
-
-Neither sweep calls a model, so every process runs them and the work they plan
-is claimed by the processes that hold the models it needs. An application can
-turn the schedules off and call the two operations itself, which is what a run
-that wants the facts of an ingest the moment it returns does.
+A run plans everything that waits at the moment it runs. An application that
+wants the facts of an ingest as soon as it returns plans, drains the queue, and
+plans again: work that queues work needs the second run.
 
 ## The claim
 
 A **claimant** is the owner of a set of claims. An application opens one and
-holds it for as long as its pools run.
+holds it for as long as the work it takes runs.
 
-A claim takes up to a number of pieces of work: first the schedules whose time
-has come and that nobody holds, then the jobs. It takes all of them in one
-transaction, so a claim that fails takes nothing and leaves no schedule held.
-The claim commits, and the work stays claimed after it. The claimant then runs
-the jobs on as many goroutines as the application chooses, and each job
-completes on its own.
+A claim takes up to a number of jobs in one transaction, so a claim that fails
+claims nothing. The claim commits, and the work stays claimed after it. The
+claimant then runs the jobs on as many goroutines as the application chooses,
+and each job completes on its own.
+
+A job is run with the scopes the application passes at that moment, so a scope
+whose instructions changed is run with the new ones, and a job of a scope the
+application no longer passes is dropped and removed.
 
 The claim is not a lock that the work holds. It is a mark on a row that says
 which claimant is at work, and *Liveness* below gives what removes it.
@@ -190,12 +174,10 @@ which of the two happened, so the claim follows something that they own.
 ## Liveness
 
 Each store answers "is this claimant alive" in the way that its database allows.
-The rules below cover the schedules of a claimant with its jobs: a process that
-stops in the middle of a run leaves the schedule claimed, and freeing it is
-what lets the next process run that work.
 
-The interface says that a store releases the claims of a claimant that closes,
-and the claims of a claimant whose process died. It says nothing about how.
+The interface says that a store releases the claims of a claimant that closes.
+How the claims of a claimant whose process died are freed is the store's own
+concern, and each store states what an application has to do to recover them.
 
 ### PostgreSQL
 
@@ -234,31 +216,23 @@ nothing more.
 ### SQLite
 
 SQLite is embedded, and it has no session that another connection can ask about.
+There is nothing to ask whether a claimant is alive, so a claim outlives the
+process that took it: a crash leaves its claims behind and nothing frees them on
+its own.
+
 Two processes on one file is a boundary condition rather than a deployment, so
-the rule there is that the newest process owns the queue.
+the recovery is the application's. The store offers two operations beside the
+claimant: one lists the jobs that are claimed, and one frees every claim the
+store holds. An application calls the second when it opens, before it takes any
+work, and the work of the process that died is claimable again. It calls the
+first where it wants to record what that process was running.
 
-A claimant writes its identity when it opens, and it never writes it again.
-Identities rise, so the newest claimant holds the highest one. Each claim reads
-the identity that the database holds:
+Many claimants work at one time on this store as well. A claim is a mark on the
+job row, so two claimants take disjoint work, and a process that opens two
+engines is not a boundary condition.
 
-- the identity is the one this claimant wrote, so this claimant owns the queue.
-  It frees the jobs of every other claimant and takes the jobs it asked for;
-- the identity is higher, so a newer claimant has taken the queue. This claimant
-  stops, and it reports that it was superseded.
-
-A crash leaves the claims of the process that died. The next process to open
-takes the queue and frees them, so nothing waits for a timeout. A pause leaves
-the paused process as the owner, and its claims stand for as long as the pause
-lasts.
-
-A claimant that is superseded is finished. It writes its identity one time, so
-it cannot take the queue back, and two processes cannot take the queue from
-each other in turn. The application learns that its pools have stopped, and it
-decides whether to stop or to open again.
-
-A process that is superseded can still hold work in flight. Its completion
-finds that the claim is gone, so it writes nothing, and the claimant that took
-the queue runs that work again.
+Nothing takes a claim away from a claimant of this store, so no write needs a
+guard against one. The claim stands until the claimant releases it.
 
 ## Failure
 
@@ -290,7 +264,7 @@ second time.
 
 A consolidation pass is never written to it. The pass holds no records: the
 facts and the observations it reads stay in the store whatever becomes of its
-job, so the sweep queues a pass over the group again.
+job, so the next planning run queues a pass over the group again.
 
 Extraction and the merge that follows it are planned from a set, and their jobs
 hold the records they read. When a model refuses the work, the records leave
@@ -366,19 +340,23 @@ the result of the work in one commit.
 
 ## Who drives the queue
 
-The application supplies the goroutines, and `overview.md` keeps the loop with
-the application. An engine runs a dispatcher: it takes work from the queue, runs
-a number of pieces at a time, and returns when its context ends. The application
-replaces that dispatcher with one of its own, sets how many pieces run at once,
-or turns the work off for a process that reads and writes and runs none of it.
+The application drives it, and `overview.md` keeps the loop with the
+application. An engine runs no work of its own: the application asks for a
+number of pieces of work, runs each one, and asks again, on the goroutines and
+at the rate it chooses. A process that reads and writes and runs no work asks
+for none.
 
-A dispatcher asks for the kinds of work its engine can run, and it leaves every
-other kind in the queue. A process with no model for extraction therefore leaves
-extraction to a process that has one, and it still embeds and counts.
+A request for work takes only the kinds of work the engine can run, and it
+leaves every other kind in the queue. A process with no model for extraction
+therefore leaves extraction to a process that has one, and it still embeds and
+counts.
+
+An application that never drains the queue ingests content that nothing
+distills. The degradation is quiet: the recall falls back to a search over
+words, and no call fails.
 
 ## Open questions
 
 **Whether focus work becomes a job.** The application calls it today, and it
-reads the material that is pending for it. Consolidation is a job for each
-group of a scope, which the periodic work above queues, and the application can still call
-the operation itself.
+reads the material that is pending for it. Consolidation is a job for each group
+of a scope, which the planning above queues.

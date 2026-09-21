@@ -58,7 +58,7 @@ type options struct {
 	// started with no database still serves.
 	db string
 
-	// budget is the token budget of a recall that names none, and k is the
+	// budget is the token budget for a recall that does not set one, and k is the
 	// largest number of records a recall returns.
 	budget int
 	k      int
@@ -72,7 +72,7 @@ type options struct {
 	// searches every kind.
 	types string
 
-	// withoutWork builds an engine that takes no work. A command that only
+	// withoutWork runs no work at all. A command that only
 	// reads, or writes the store directly, sets it: an engine that took work
 	// would claim the queued jobs of every partition in the database, send
 	// their requests, and drop the answers when the process exits.
@@ -94,7 +94,7 @@ type options struct {
 	drain   time.Duration
 
 	// The embedder. It is left out when no key and no address are given, and
-	// a recall then finds a record by its words alone.
+	// a recall then finds a record only by its words.
 	embedModel string
 	embedURL   string
 	embedDims  int
@@ -106,7 +106,7 @@ type options struct {
 	openAIKey      string
 
 	// The extractor. It is left out when no model is named, and the store then
-	// holds no facts. The provider is anthropic or openai.
+	// has no facts. The provider is anthropic or openai.
 	extractProvider string
 	extractModel    string
 	extractURL      string
@@ -123,7 +123,7 @@ type options struct {
 	//
 	// consolidateBatch is how many facts one call reads, and
 	// consolidateBudget is what the variable part of that call may come to. A
-	// batch stops at whichever it reaches first.
+	// batch stops at whichever comes first.
 	consolidateProvider string
 	consolidateModel    string
 	consolidateURL      string
@@ -143,7 +143,7 @@ type options struct {
 	// before it answers.
 	//
 	// It follows the kinds of record a recall searches: a run that reads facts
-	// alone never returns an observation, so it does not pay for one. A run
+	// only never returns an observation, so it does not pay for one. A run
 	// that states MNEMONIC_CONSOLIDATE gets what it states. A run with no
 	// consolidation model does none whatever it says.
 	consolidate bool
@@ -222,7 +222,7 @@ func run() error {
 		"how many connections a PostgreSQL store opens, or 0 for its own default")
 	flags.BoolVar(&o.pgTextSearch, "pg-textsearch", envInt("MNEMONIC_PG_TEXTSEARCH", 0) != 0,
 		"search words with the pg_textsearch extension, which ranks with BM25")
-	flags.IntVar(&o.workers, "workers", envInt("MNEMONIC_WORKERS", mnemonic.DefaultWorkers),
+	flags.IntVar(&o.workers, "workers", envInt("MNEMONIC_WORKERS", 4),
 		"how many pieces of background work to run at a time")
 	flags.DurationVar(&o.drain, "drain", envDuration("MNEMONIC_DRAIN", 30*time.Minute),
 		"how long an ingest waits for the work it queued")
@@ -341,7 +341,7 @@ func run() error {
 	}
 
 	// A recall that returns no observation has no use for one, so an ingest
-	// that reads facts alone does not consolidate. A run that states the
+	// that reads only facts does not consolidate. A run that gives the
 	// setting gets what it states.
 	if !stated(flags, "consolidate", "MNEMONIC_CONSOLIDATE") {
 		o.consolidate = searchesObservations(o.types)
@@ -486,8 +486,8 @@ func searchesObservations(types string) bool {
 }
 
 // stated reports whether a setting was given on the command line or in the
-// environment. It is what tells a value the caller chose from one that a
-// default supplied, which a boolean flag cannot say on its own.
+// environment. It distinguishes a value the caller chose from one that came
+// from a default, which a boolean flag cannot show on its own.
 func stated(flags *flag.FlagSet, name, variable string) bool {
 	if os.Getenv(variable) != "" {
 		return true
@@ -564,7 +564,7 @@ func open(ctx context.Context, o options) (database, *mnemonic.Engine, error) {
 // A PostgreSQL store is asked for an index over the vectors of the width this
 // run embeds at, so a search by meaning reads that index rather than every
 // vector. A run that embeds at no width asks for none, and a width that no
-// index covers is no error: the store says so and searches those vectors by
+// index covers is not an error: the store says so and searches those vectors by
 // reading them.
 func openStore(ctx context.Context, o options) (database, error) {
 	if !postgresDB(o.db) {
@@ -606,14 +606,11 @@ func (o options) embedWidth() int {
 
 // engineOver returns an engine over a store that is already open.
 func engineOver(s database, o options) (*mnemonic.Engine, error) {
+	// An engine runs no work of its own. A run of amb plans the work it wants,
+	// takes it off the queue and runs it: an ingest packs what it wrote and
+	// waits for it, and consolidation runs when the operator asks.
 	opts := []mnemonic.Option{
-		mnemonic.WithWorkers(o.workers),
 		mnemonic.WithWorkFailurePolicy(reportFailure(o.verbose)),
-		// A run of amb drives its own work: an ingest packs what it wrote and
-		// waits for it, and consolidation runs when the operator asks. The
-		// schedules of an engine would plan the same work on a clock, which a
-		// run that reports what one ingest produced cannot read.
-		mnemonic.WithoutSweeps(),
 	}
 	if em, err := embedder(o); err != nil {
 		return nil, err
@@ -649,9 +646,6 @@ func engineOver(s database, o options) (*mnemonic.Engine, error) {
 		Size:   o.window,
 		Tokens: o.windowTokens,
 	}))
-	if o.withoutWork {
-		opts = append(opts, mnemonic.WithoutWork())
-	}
 	return mnemonic.New(s, opts...)
 }
 
@@ -810,7 +804,7 @@ func reportFailure(verbose bool) mnemonic.WorkFailurePolicy {
 }
 
 // dir returns the directory of a path, and the current directory for a path
-// that names no directory.
+// that has no directory.
 func dir(path string) string {
 	if i := strings.LastIndex(path, string(os.PathSeparator)); i > 0 {
 		return path[:i]

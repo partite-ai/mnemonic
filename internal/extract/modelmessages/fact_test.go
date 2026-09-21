@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 
-	"github.com/partite-ai/mnemonic/provider/jsonschema"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/partite-ai/mnemonic/provider/jsonschema"
 )
 
 var vocab = []Label{
@@ -102,7 +103,7 @@ func TestSchemaFixesTheValuesOfEveryLabel(t *testing.T) {
 	}
 	mood := labels["properties"].(map[string]any)["mood"].(map[string]any)
 	if mood["type"] != "array" {
-		t.Error("a label that takes several values is no array")
+		t.Error("a label that takes several values is not an array")
 	}
 	// Every property is required, which is what a strict schema needs.
 	if required := fact["required"].([]any); len(required) != len(properties) {

@@ -20,7 +20,7 @@ func TestAPassRecordsWhatItDid(t *testing.T) {
 	c := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(c))
 
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -36,7 +36,7 @@ func TestAPassRecordsWhatItDid(t *testing.T) {
 		t.Fatalf("%d runs, want the one pass that ran", len(runs.Records))
 	}
 	run := runs.Records[0]
-	if run.Scope == 0 || run.Started.IsZero() || run.Finished.Before(run.Started) {
+	if run.Scope == "" || run.Started.IsZero() || run.Finished.Before(run.Started) {
 		t.Errorf("the run reads %+v, want the scope it read and when it ran", run)
 	}
 	if run.Error != "" {
@@ -54,7 +54,7 @@ func TestAPassRecordsWhatItDid(t *testing.T) {
 	}
 	// The filter reads the passes of one scope.
 	if n, err := e.CountConsolidationRuns(t.Context(), "tenant", mnemonic.RunSearch{
-		Scope: optional.Of(mnemonic.ScopeID(999)),
+		Scope: optional.Of(mnemonic.ScopeID("999")),
 	}); err != nil || n != 0 {
 		t.Errorf("CountConsolidationRuns() = %d, %v, want none for a scope that ran nothing", n, err)
 	}
@@ -69,12 +69,12 @@ func TestAPassThatStoppedRecordsWhyItStopped(t *testing.T) {
 		return nil, errors.New("the model is down")
 	}}
 	e := consolidating(t, s, consolidatesWith(c))
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	// The pass records the reason and the call reports it: a caller that reads
 	// the error alone would otherwise take a pass that did nothing for a pass
 	// with nothing to do.
-	if !errors.Is(err, mnemonic.ErrPassFailed) {
-		t.Fatalf("Consolidate() = %v, want ErrPassFailed", err)
+	if !errors.Is(err, errPassStopped) {
+		t.Fatalf("Consolidate() = %v, want a pass that stopped", err)
 	}
 	if !strings.Contains(err.Error(), "down") {
 		t.Errorf("Consolidate() = %v, want why the pass stopped", err)
@@ -175,13 +175,10 @@ func TestARefusedBatchRecordsTheCallAndTheReason(t *testing.T) {
 // scopes that finished committed.
 func TestAPassThatStoppedDoesNotHideWhatTheOthersDid(t *testing.T) {
 	s := open(t, WithCommonTerms(1))
-	e := newEngine(t, s)
-	if _, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{
-		Key: "user", Name: "The user",
-		ConsolidationInstructions: "this is the scope the model will not read",
-	}); err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
+	newEngine(t, s)
+	declareScope(t, "tenant", mnemonic.Scope{
+		Key: "user", Match: "user", ConsolidationInstructions: "this is the scope the model will not read",
+	})
 	// The document carries the tag of that scope, so its facts land in the
 	// user scope and in the unsliced scope, and each scope runs a pass.
 	runExtraction(t, s, extracting(
@@ -198,9 +195,9 @@ func TestAPassThatStoppedDoesNotHideWhatTheOthersDid(t *testing.T) {
 		return createEach(a)
 	}}
 	e2 := consolidating(t, s, consolidatesWith(c))
-	got, err := e2.Consolidate(t.Context(), "tenant")
-	if !errors.Is(err, mnemonic.ErrPassFailed) {
-		t.Fatalf("Consolidate() = %v, want ErrPassFailed", err)
+	got, err := runPasses(t, e2, "tenant")
+	if !errors.Is(err, errPassStopped) {
+		t.Fatalf("Consolidate() = %v, want a pass that stopped", err)
 	}
 	if got.Scopes != 2 {
 		t.Fatalf("the result covers %d scopes, want both passes", got.Scopes)

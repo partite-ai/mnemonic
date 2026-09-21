@@ -328,7 +328,7 @@ type DocumentWriter interface {
 
 	// DeleteConversation removes every document of one conversation, with the
 	// same cascade, and reports how many it removed. A conversation that holds
-	// no document is no error.
+	// no document is not an error.
 	DeleteConversation(ctx context.Context, c ConversationID) (int, error)
 
 	// DeleteDocumentsByTag removes every document in the partition that holds

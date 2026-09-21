@@ -140,7 +140,7 @@ func TestASearchOfObservationsByTagReadsTheVectorsOfThatTag(t *testing.T) {
 
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
 		return nearestRefs(ctx, tx, store.RecallFilter{
-			Types: []store.RecordType{store.RecordObservation}, ScopeTags: []store.Tag{bob},
+			Types: []store.RecordType{store.RecordObservation}, Tags: []store.TagMatch{store.MatchTag(bob.Key, bob.Value)},
 		}, store.Embedding{Format: minFactsFormat, Vector: minFactsVector}, 2)
 	})
 	if want := []int64{int64(wanted)}; !slices.Equal(observationRefs(got), want) {

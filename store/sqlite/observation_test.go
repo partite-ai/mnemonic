@@ -37,7 +37,7 @@ func consolidated(t *testing.T, s *Store, texts ...string) ([]store.FactID, stor
 				Class:      store.ClassWorld,
 				Origin:     store.OriginInferred,
 				ObservedAt: time.Date(2024, 3, 15, 12, 0, 0, 0, time.UTC),
-				Tags:       []store.Tag{allTag},
+				Tags:       []store.Tag{{Key: allTag.Key, Value: allTag.Value}},
 				Entities:   []store.EntityID{made[0]},
 				Tokens:     8,
 			}
@@ -92,7 +92,7 @@ func TestCreateObservationWritesEveryPartOfIt(t *testing.T) {
 		t.Errorf("class = %q, want world", o.Class)
 	}
 	if o.Scope != pass.Scope || o.ScopeTag != allTag {
-		t.Errorf("scope = %d tag = %v, want %d and %v", o.Scope, o.ScopeTag, pass.Scope, allTag)
+		t.Errorf("scope = %s tag = %v, want %s and %v", o.Scope, o.ScopeTag, pass.Scope, allTag)
 	}
 	if !slices.Equal(o.Facts, facts) {
 		t.Errorf("facts = %v, want %v", o.Facts, facts)
@@ -207,13 +207,8 @@ func TestTheHistoryOfAnObservationOutlivesTheObservation(t *testing.T) {
 		t.Errorf("history = %v, want the newest state first", history)
 	}
 
-	// The identity comes from an application, so a partition reads its own
-	// rows alone.
-	if err := s.Write(t.Context(), "other", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.CreatePartition(ctx)
-	}); err != nil {
-		t.Fatalf("CreatePartition() = %v", err)
-	}
+	// The identity comes from an application, so a partition reads only its
+	// own rows.
 	if err := s.Read(t.Context(), "other", func(ctx context.Context, tx store.ReadTx) error {
 		var err error
 		history, err = tx.ObservationHistory(ctx, id, 0)
@@ -594,7 +589,7 @@ func TestTheHoldersOfFactsComeBackUnderEachFact(t *testing.T) {
 }
 
 // A fact comes back with the vector it holds in the format the read asks for,
-// so a pass reads the vectors of a page with the page. A fact that holds no
+// so a pass reads the vectors of a page with the page. A fact that has no
 // vector in that format comes back without one.
 func TestUnconsolidatedFactsHoldTheVectorOfTheFormatAsked(t *testing.T) {
 	s := open(t)
@@ -604,7 +599,7 @@ func TestUnconsolidatedFactsHoldTheVectorOfTheFormatAsked(t *testing.T) {
 		in := func(text string, vectors ...store.Embedding) store.FactInput {
 			return store.FactInput{
 				Text: text, Class: store.ClassWorld, Origin: store.OriginInferred,
-				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4,
+				ObservedAt: time.Now(), Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}}, Tokens: 4,
 				Embeddings: vectors,
 			}
 		}

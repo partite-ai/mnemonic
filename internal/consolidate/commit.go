@@ -453,7 +453,7 @@ func (e *Engine) nearStored(ctx context.Context, p store.Partition, g claimGroup
 	err := e.store.Read(ctx, p, func(ctx context.Context, tx store.ReadTx) error {
 		found, _, err := tx.SearchEmbedding(ctx, store.RecallFilter{
 			Types:         []store.RecordType{store.RecordObservation},
-			ScopeTags:     []store.Tag{g.tag},
+			Tags:          []store.TagMatch{store.MatchTag(g.tag.Key, g.tag.Value)},
 			Class:         g.class,
 			MinSimilarity: duplicateSimilarity,
 		}, vector, duplicateDepth, store.GraphSeeds{})

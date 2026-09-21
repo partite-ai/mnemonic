@@ -43,7 +43,7 @@ const consolidationRounds = 64
 //
 // A group of a scope that was removed, or that is not enabled, is left as it is
 // and the call returns an empty result.
-func (e *Engine) RunGroup(ctx context.Context, p store.Partition, g store.ConsolidationGroup) (Result, error) {
+func (e *Engine) RunGroup(ctx context.Context, p store.Partition, scopes []store.Scope, g store.ConsolidationGroup) (Result, error) {
 	ctx, done := trace.Start(ctx, "consolidate")
 	defer done()
 
@@ -53,30 +53,15 @@ func (e *Engine) RunGroup(ctx context.Context, p store.Partition, g store.Consol
 	}
 	var held store.Scope
 	var found bool
-	err := e.store.Read(ctx, p, func(ctx context.Context, tx store.ReadTx) error {
-		scopes, err := tx.Scopes(ctx)
-		if err != nil {
-			return err
+	for _, sc := range scopes {
+		if sc.ID == g.Scope {
+			held, found = sc, true
 		}
-		for _, sc := range scopes {
-			if sc.ID == g.Scope {
-				held, found = sc, true
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return out, err
 	}
 	if !found {
-		// The scope went while the work waited. Its facts hold no scope, and
-		// nothing reads them again.
-		return out, nil
-	}
-	if !held.ConsolidationEnabled {
-		// The consolidation of the scope was turned off while the work waited.
-		// Its facts and its observations stay as they are, and a planner queues
-		// the pass again once that layer is on.
+		// The application no longer consolidates this scope, or no longer
+		// declares it at all. Its facts and its observations stay as they are,
+		// and a planning run queues the pass again if it comes back.
 		return out, nil
 	}
 	// A pass reads one scope, so it runs on the model that scope asked for.
@@ -120,7 +105,7 @@ func (e *Engine) recordRun(ctx context.Context, p store.Partition, g store.Conso
 		return tx.RecordConsolidation(ctx, run)
 	}); err != nil {
 		slog.Default().WarnContext(ctx, "mnemonic could not record what a consolidation pass did",
-			slog.String("partition", string(p)), slog.Int("scope", int(g.Scope)),
+			slog.String("partition", string(p)), slog.String("scope", string(g.Scope)),
 			slog.Any("error", err))
 	}
 }
@@ -140,7 +125,7 @@ func (e *Engine) recordRun(ctx context.Context, p store.Partition, g store.Conso
 func (e *Engine) processConsolidationGroup(ctx context.Context, p store.Partition, sc store.Scope, g claimGroup) (Result, error) {
 	ctx, done := trace.Start(ctx, "group")
 	defer done()
-	trace.Add(ctx, "scope", int(sc.ID))
+	trace.Add(ctx, "scope", string(sc.ID))
 
 	// The observations that lost a fact are written again first. A wave reads
 	// the observations a fact matches, so a wave that ran before this would
@@ -173,7 +158,7 @@ func (e *Engine) processConsolidationGroup(ctx context.Context, p store.Partitio
 				"mnemonic stopped consolidating a group at the round limit",
 				slog.Int("rounds", round),
 				slog.String("partition", string(p)),
-				slog.Int("scope", int(sc.ID)))
+				slog.String("scope", string(sc.ID)))
 			return out, nil
 		}
 		pendingFactsResult, read, err := e.processPendingFactsOfGroup(ctx, p, sc, g, watermark)
@@ -191,7 +176,7 @@ func (e *Engine) processConsolidationGroup(ctx context.Context, p store.Partitio
 				"mnemonic could not consolidate the facts of a consolidation page",
 				slog.Int("facts", read),
 				slog.String("partition", string(p)),
-				slog.Int("scope", int(sc.ID)))
+				slog.String("scope", string(sc.ID)))
 			return out, nil
 		}
 	}

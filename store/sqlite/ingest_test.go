@@ -3,14 +3,14 @@ package sqlite
 import (
 	"context"
 	"errors"
-	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/partite-ai/mnemonic"
 	"github.com/partite-ai/mnemonic/provider/model"
-	"github.com/partite-ai/optional"
 
 	"github.com/partite-ai/mnemonic/store"
 )
@@ -24,24 +24,24 @@ const (
 // newEngine returns an engine over the store that takes no work. Nothing
 // claims work yet, so the tests here write the queue and read it back.
 //
-// It creates the tenant partition and the one unsliced scope that most tests
-// here read, which takes every document and tags what it produces scope:all.
+// It declares the one unsliced scope that most tests here read, which takes
+// every document and tags what it produces scope:all.
 func newEngine(t *testing.T, s *Store, opts ...mnemonic.Option) *mnemonic.Engine {
 	t.Helper()
-	e, err := mnemonic.New(s, append(opts, mnemonic.WithoutWork())...)
+	e, err := mnemonic.New(s, opts...)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	return e
 }
 
-// newBareEngine returns an engine over a store that holds no partition, for a
-// test that reads or writes the partitions itself.
+// newBareEngine returns an engine over a store that declares no scope, for a
+// test that declares the scopes it wants itself.
 func newBareEngine(t *testing.T, s *Store, opts ...mnemonic.Option) *mnemonic.Engine {
 	t.Helper()
-	e, err := mnemonic.New(s, append(opts, mnemonic.WithoutWork())...)
+	e, err := mnemonic.New(s, opts...)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
@@ -49,30 +49,67 @@ func newBareEngine(t *testing.T, s *Store, opts ...mnemonic.Option) *mnemonic.En
 	return e
 }
 
-// prepare creates the tenant partition and its unsliced scope on an engine that
-// a test built for itself. It passes over what is there already, so a test that
-// builds a second engine over one store calls it too.
-func prepare(t *testing.T, e *mnemonic.Engine) {
+// prepare declares the unsliced scope of the tenant partition that most tests
+// here read. It writes nothing: a scope is a value the application holds.
+func prepare(t *testing.T) {
 	t.Helper()
-	prepareIn(t, e, "tenant")
+	prepareIn(t, "tenant")
 }
 
 // prepareIn does the same for the partition named.
-func prepareIn(t *testing.T, e *mnemonic.Engine, p mnemonic.Partition) {
+func prepareIn(t *testing.T, p mnemonic.Partition) {
 	t.Helper()
-	err := e.CreatePartition(t.Context(), p)
-	if err != nil && !errors.Is(err, mnemonic.ErrPartitionExists) {
-		t.Fatalf("CreatePartition(%q) = %v", p, err)
-	}
-	_, err = e.CreateScope(t.Context(), p, mnemonic.ScopeCreateInput{
-		Name:  "All",
+	declareScope(t, p, mnemonic.Scope{
 		Kind:  mnemonic.ScopeUnsliced,
 		Key:   allScopeKey,
 		Value: allScopeValue,
 	})
-	if err != nil && !errors.Is(err, mnemonic.ErrDuplicateScopeKey) {
-		t.Fatalf("CreateScope() = %v", err)
+}
+
+// The scopes a test declares, by partition. A scope is not stored: the
+// application holds its scopes and passes them to every call that takes one, so
+// a test holds them here.
+//
+// It is reset by each test that opens a store, and read by the helpers that
+// plan work and run it.
+var (
+	declaredMu sync.Mutex
+	declared   = map[mnemonic.Partition][]mnemonic.Scope{}
+	nextScope  int64
+)
+
+// declareScope adds a scope to what a partition holds, giving it an identity
+// where it has none. The identity is the application's to choose.
+func declareScope(t *testing.T, p mnemonic.Partition, s mnemonic.Scope) mnemonic.Scope {
+	t.Helper()
+	declaredMu.Lock()
+	defer declaredMu.Unlock()
+	if s.ID == "" {
+		nextScope++
+		s.ID = mnemonic.ScopeID(strconv.FormatInt(nextScope, 10))
 	}
+	for _, held := range declared[p] {
+		if held.Key == s.Key && held.Value == s.Value {
+			return held
+		}
+	}
+	declared[p] = append(declared[p], s)
+	return s
+}
+
+// scopesOf is what a partition holds.
+func scopesOf(p mnemonic.Partition) []mnemonic.Scope {
+	declaredMu.Lock()
+	defer declaredMu.Unlock()
+	return append([]mnemonic.Scope(nil), declared[p]...)
+}
+
+// forgetScopes empties what every partition holds. A test that opens a store
+// starts from nothing.
+func forgetScopes() {
+	declaredMu.Lock()
+	defer declaredMu.Unlock()
+	declared = map[mnemonic.Partition][]mnemonic.Scope{}
 }
 
 // count runs a query that returns one number.
@@ -120,8 +157,11 @@ func TestIngestWritesThroughToSQLite(t *testing.T) {
 	if got := count(t, s, `SELECT count(*) FROM chunks`); got != 1 {
 		t.Errorf("chunks = %d, want 1", got)
 	}
-	// The unsliced scope leaves the chunk waiting for extraction, and the
+	// A planning run leaves the chunk waiting for the unsliced scope, and the
 	// default indexing asks for an embedding.
+	if err := m.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+		t.Fatalf("PlanExtract() = %v", err)
+	}
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction`); got != 1 {
 		t.Errorf("chunks that wait for extraction = %d, want 1", got)
 	}
@@ -130,8 +170,8 @@ func TestIngestWritesThroughToSQLite(t *testing.T) {
 	}
 	// Extraction is planned when a process asks for work, so the ingest writes
 	// no job for it.
-	if got := count(t, s, `SELECT count(*) FROM jobs`); got != 1 {
-		t.Errorf("jobs = %d, want the embedding alone", got)
+	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'embed'`); got != 1 {
+		t.Errorf("embedding jobs = %d, want the one of the chunk", got)
 	}
 	// A match reads the index itself.
 	if got := count(t, s, `SELECT count(*) FROM memory_fts WHERE memory_fts MATCH 'body:Francisco AND kind:chunk'`); got != 1 {
@@ -142,9 +182,7 @@ func TestIngestWritesThroughToSQLite(t *testing.T) {
 func TestIngestOfALongDocumentWritesTheWorkOfEachChunk(t *testing.T) {
 	s := open(t)
 	m := newEngine(t, s, mnemonic.WithChunkBudget(30))
-	if _, err := m.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"}); err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
+	declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"})
 
 	if _, err := m.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{
 		Tags: []mnemonic.Tag{{Key: "user", Value: "bob"}},
@@ -155,13 +193,16 @@ func TestIngestOfALongDocumentWritesTheWorkOfEachChunk(t *testing.T) {
 	if chunks < 5 {
 		t.Fatalf("chunks = %d, want several", chunks)
 	}
+	if err := m.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+		t.Fatalf("PlanExtract() = %v", err)
+	}
 	if got := count(t, s, `SELECT count(DISTINCT j.subject_id) FROM jobs j
 		JOIN chunks c ON c.id = j.subject_id
 		WHERE j.type = 'embed' AND j.subject_type = 'chunk'`); got != chunks {
 		t.Errorf("chunks with an embedding job = %d, want %d", got, chunks)
 	}
-	if got := count(t, s, `SELECT count(*) FROM jobs`); got != chunks {
-		t.Errorf("jobs = %d, want %d: one embedding for each chunk", got, chunks)
+	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'embed'`); got != chunks {
+		t.Errorf("embedding jobs = %d, want %d: one for each chunk", got, chunks)
 	}
 	// Every chunk waits for the unsliced scope and for the user scope.
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction p
@@ -177,31 +218,32 @@ func TestIngestOfALongDocumentWritesTheWorkOfEachChunk(t *testing.T) {
 func TestIngestPutsAChunkInThePendingSetForEachScopeThatSelectsIt(t *testing.T) {
 	s := open(t)
 	m := newEngine(t, s)
+	// The application declares three scopes and passes two of them: a scope it
+	// leaves out selects nothing, which is how a layer is turned off now.
 	scopes := make(map[string]mnemonic.ScopeID)
-	for _, key := range []string{"user", "team", "project"} {
-		made, err := m.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: key, Name: key})
-		if err != nil {
-			t.Fatalf("CreateScope() = %v", err)
-		}
-		scopes[key] = made.ID
+	for _, key := range []string{"user", "team"} {
+		scopes[key] = declareScope(t, "tenant", mnemonic.Scope{Key: key, Match: key}).ID
 	}
-	switchScope(t, m, scopes["project"], false)
-	all := allScope(t, m).ID
+	scopes["project"] = "900"
+	all := allScope(t, "tenant").ID
 
-	waiting := func(tags ...mnemonic.Tag) []int64 {
+	waiting := func(tags ...mnemonic.Tag) []string {
 		t.Helper()
 		id, err := m.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{Tags: tags}, strings.NewReader("hello"))
 		if err != nil {
 			t.Fatalf("Ingest() = %v", err)
 		}
-		var out []int64
+		if err := m.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+			t.Fatalf("PlanExtract() = %v", err)
+		}
+		var out []string
 		if err := s.Read(t.Context(), "tenant", func(ctx context.Context, tx store.ReadTx) error {
 			for row, err := range tx.(*readTx).conn.Query(ctx, `SELECT p.scope_id FROM pending_extraction p
 				JOIN chunks c ON c.id = p.chunk_id WHERE c.document_id = ? ORDER BY p.scope_id`, int64(id)) {
 				if err != nil {
 					return err
 				}
-				var scope int64
+				var scope string
 				if err := row.Scan(&scope); err != nil {
 					return err
 				}
@@ -219,17 +261,17 @@ func TestIngestPutsAChunkInThePendingSetForEachScopeThatSelectsIt(t *testing.T) 
 		mnemonic.Tag{Key: "team", Value: "engineering"},
 		mnemonic.Tag{Key: "team", Value: "ui"},
 		mnemonic.Tag{Key: "manager", Value: "jim"},
-		mnemonic.Tag{Key: "project", Value: "atlas"},
-	)
-	want := []int64{int64(all), int64(scopes["user"]), int64(scopes["team"])}
+		mnemonic.Tag{Key: "project", Value: "atlas"})
+	want := []string{string(all), string(scopes["user"]), string(scopes["team"])}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("the chunk waits for the scopes %v, want %v", got, want)
 	}
 
-	switchScope(t, m, all, false)
+	// A chunk that no scope of the call selects waits for nothing.
+	forgetScopes()
 	if got := waiting(mnemonic.Tag{Key: "manager", Value: "jim"}); len(got) != 0 {
-		t.Errorf("a chunk that no enabled scope selects waits for %v, want nothing", got)
+		t.Errorf("a chunk that no scope selects waits for %v, want nothing", got)
 	}
 }
 
@@ -281,6 +323,9 @@ func TestIndexNoneKeepsChunksOutOfTheIndexAndStillExtracts(t *testing.T) {
 	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'embed'`); got != 0 {
 		t.Errorf("embedding jobs = %d, want none", got)
 	}
+	if err := m.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+		t.Fatalf("PlanExtract() = %v", err)
+	}
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction`); got != 1 {
 		t.Errorf("%d chunks wait for extraction, want 1", got)
 	}
@@ -323,110 +368,28 @@ func TestAValueThatIsGivenReachesItsColumn(t *testing.T) {
 	}
 }
 
-func TestEveryPartitionHoldsAGlobalScope(t *testing.T) {
+// An ingest fans out to no scope: it writes the document and its chunks and
+// stops. A planning run is what matches the document against the scopes the
+// application passes.
+func TestIngestFansOutToNoScope(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to San Francisco.")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	if got := count(t, s, "SELECT count(*) FROM scopes WHERE key = ?", allScopeKey); got != 1 {
-		t.Errorf("%d unsliced scopes, want 1", got)
+	if got := count(t, s, "SELECT count(*) FROM pending_extraction"); got != 0 {
+		t.Errorf("%d chunks wait for extraction after an ingest, want none", got)
+	}
+	if got := count(t, s, "SELECT count(*) FROM documents WHERE extracted"); got != 0 {
+		t.Errorf("%d documents are read, want none until a planning run", got)
+	}
+
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+		t.Fatalf("PlanExtract() = %v", err)
 	}
 	if got := count(t, s, "SELECT count(*) FROM pending_extraction"); got != 1 {
 		t.Errorf("%d chunks wait for extraction, want the one in the unsliced scope", got)
-	}
-}
-
-func TestUpdateScopeKeepsTheKeyAndTheBackfill(t *testing.T) {
-	s := open(t)
-	want := store.Scope{
-		Key:                    "user",
-		Name:                   "The user",
-		ExtractionInstructions: "note the deadlines",
-		Labels: []store.Label{{
-			Key:         "topic",
-			Description: "what the claim is about",
-			Multiple:    true,
-			Values: []store.LabelValue{
-				{Value: "work", Description: "the job of the user"},
-				{Value: "home"},
-			},
-		}},
-	}
-
-	var id store.ScopeID
-	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.CreatePartition(ctx); err != nil {
-			return err
-		}
-		var err error
-		id, err = tx.CreateScope(ctx, want)
-		return err
-	}); err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
-
-	update := func(u store.ScopeUpdate) {
-		t.Helper()
-		if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-			return tx.UpdateScope(ctx, id, u)
-		}); err != nil {
-			t.Fatalf("UpdateScope() = %v", err)
-		}
-	}
-
-	read := func() store.Scope {
-		t.Helper()
-		var got store.Scope
-		if err := s.Read(t.Context(), "tenant", func(ctx context.Context, tx store.ReadTx) error {
-			all, err := tx.Scopes(ctx)
-			if err != nil {
-				return err
-			}
-			for _, sc := range all {
-				if sc.Key == "user" {
-					got = sc
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("Scopes() = %v", err)
-		}
-		return got
-	}
-
-	got := read()
-	if got.ID != id {
-		t.Errorf("read scope %d, want the %d that CreateScope assigned", got.ID, id)
-	}
-	if got.CreatedAt.IsZero() || got.UpdatedAt.IsZero() {
-		t.Errorf("the scope was written at %v and changed at %v, want both",
-			got.CreatedAt, got.UpdatedAt)
-	}
-	if !reflect.DeepEqual(got.Labels, want.Labels) {
-		t.Errorf("labels = %#v, want %#v", got.Labels, want.Labels)
-	}
-	if got.ExtractionInstructions != want.ExtractionInstructions {
-		t.Errorf("instructions = %q, want %q", got.ExtractionInstructions, want.ExtractionInstructions)
-	}
-
-	// An update writes what it sets and keeps the identity and the key.
-	update(store.ScopeUpdate{
-		Labels:                 optional.Of[[]store.Label](nil),
-		ExtractionInstructions: optional.Of("note the owners"),
-	})
-	if got = read(); got.ID != id {
-		t.Errorf("scope took identity %d on an update, want %d", got.ID, id)
-	}
-	if got.Key != "user" {
-		t.Errorf("key = %q, want the one the scope was created with", got.Key)
-	}
-	if got.Labels != nil {
-		t.Errorf("labels = %#v, want the vocabulary removed", got.Labels)
-	}
-	if got.ExtractionInstructions != "note the owners" {
-		t.Errorf("instructions = %q, want the replacement", got.ExtractionInstructions)
 	}
 }
 
@@ -455,4 +418,40 @@ func consolidatesWith(m model.Model) mnemonic.Option {
 
 func withModels(extract, consolidate model.Model) mnemonic.Option {
 	return mnemonic.WithModelProvider(byUsage{extract: extract, consolidate: consolidate})
+}
+
+// storeScopesOf is what a partition holds, as the store reads it.
+func storeScopesOf(p mnemonic.Partition) []store.Scope {
+	held := scopesOf(p)
+	out := make([]store.Scope, 0, len(held))
+	for _, s := range held {
+		out = append(out, store.Scope{
+			ID:                        store.ScopeID(s.ID),
+			Kind:                      store.ScopeKind(s.Kind),
+			Key:                       s.Key,
+			Value:                     s.Value,
+			Match:                     s.Match,
+			ExtractionInstructions:    s.ExtractionInstructions,
+			ConsolidationInstructions: s.ConsolidationInstructions,
+			ExtractionModel:           s.ExtractionModel,
+			ConsolidationModel:        s.ConsolidationModel,
+			Labels:                    storeLabels(s.Labels),
+		})
+	}
+	return out
+}
+
+// storeLabels is a vocabulary as the store reads it.
+func storeLabels(held []mnemonic.Label) []store.Label {
+	out := make([]store.Label, 0, len(held))
+	for _, l := range held {
+		values := make([]store.LabelValue, 0, len(l.Values))
+		for _, v := range l.Values {
+			values = append(values, store.LabelValue{Value: v.Value, Description: v.Description})
+		}
+		out = append(out, store.Label{
+			Key: l.Key, Description: l.Description, Values: values, Multiple: l.Multiple,
+		})
+	}
+	return out
 }

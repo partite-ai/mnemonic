@@ -8,7 +8,7 @@ import (
 
 type ObservationCreateParams struct {
 	PartitionID   int64
-	ScopeID       optional.Optional[int64]
+	ScopeID       optional.Optional[string]
 	Text          string
 	Class         string
 	ScopeTagKey   string
@@ -23,7 +23,7 @@ type ObservationCreateParams struct {
 
 type ObservationUpdateParams struct {
 	PartitionID   optional.Optional[int64]
-	ScopeID       optional.Optional[int64]
+	ScopeID       optional.Optional[string]
 	Text          optional.Optional[string]
 	Class         optional.Optional[string]
 	ScopeTagKey   optional.Optional[string]

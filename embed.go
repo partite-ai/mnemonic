@@ -20,7 +20,7 @@ type embedSet struct {
 	held embed.Set
 
 	// active and pending are the batchers of the two embedders. Each one is nil
-	// where the set holds no such embedder.
+	// where the set has no embedder for it.
 	active  *embedBatch
 	pending *embedBatch
 }
@@ -81,10 +81,10 @@ func (e *Engine) embedSetOf(ctx context.Context, p store.Partition) (*embedSet, 
 	// of whichever piece of work arrived first, so cancelling one piece of work
 	// does not fail the others in its batch.
 	if made.held.Active != nil {
-		made.active = newEmbedBatch(e.work, made.held.Active, e.batchSize, requests(e.workers, e.batchSize))
+		made.active = newEmbedBatch(e.batching, made.held.Active, e.batchSize, requests(DefaultEmbedRequests, e.batchSize))
 	}
 	if made.held.Pending != nil {
-		made.pending = newEmbedBatch(e.work, made.held.Pending, e.batchSize, requests(e.workers, e.batchSize))
+		made.pending = newEmbedBatch(e.batching, made.held.Pending, e.batchSize, requests(DefaultEmbedRequests, e.batchSize))
 	}
 	if e.sets == nil {
 		e.sets = make(map[store.Partition]*embedSet)
@@ -133,7 +133,7 @@ func (e *Engine) embedInto(ctx context.Context, p store.Partition, text string) 
 // that record writes.
 //
 // The job is written with its chunk, and a chunk takes its vectors from this
-// job alone, so the chunk holds none when the job runs. A vector written again
+// job, so the chunk has no vector when the job runs. A vector written again
 // in a format replaces the one that is there, so work that runs twice writes
 // the same record twice and leaves it correct.
 func (e *Engine) embed(ctx context.Context, w WorkItem) error {
@@ -145,7 +145,11 @@ func (e *Engine) embed(ctx context.Context, w WorkItem) error {
 	if set == nil || set.active == nil {
 		return w.failed(ctx, WorkFailure{Unready: true, Err: errors.New("no embedder")})
 	}
-	text, err := e.recordText(ctx, job.Partition, job.Subject)
+	ref, err := job.Subject.Record()
+	if err != nil {
+		return w.failed(ctx, WorkFailure{Err: err})
+	}
+	text, err := e.recordText(ctx, job.Partition, ref)
 	if err != nil {
 		return w.failed(ctx, WorkFailure{Err: err})
 	}
@@ -164,7 +168,7 @@ func (e *Engine) embed(ctx context.Context, w WorkItem) error {
 	}
 	write := make([]store.RecordEmbedding, len(got))
 	for i, e := range got {
-		write[i] = store.RecordEmbedding{Ref: job.Subject, Embedding: e}
+		write[i] = store.RecordEmbedding{Ref: ref, Embedding: e}
 	}
 	return w.claim.Done(ctx, job, func(ctx context.Context, tx store.WriteTx) error {
 		return tx.PutEmbeddings(ctx, write)
@@ -190,7 +194,7 @@ func (e *Engine) recordText(ctx context.Context, p store.Partition, ref store.Re
 }
 
 // textOf returns the text of the one record a set holds, and the empty string
-// for a set that holds none.
+// for a set with none.
 func textOf(set store.RecordSet, kind store.RecordType) string {
 	switch kind {
 	case store.RecordChunk:
@@ -221,7 +225,7 @@ type ReembedResult struct {
 }
 
 // Reembed writes a vector in the format of an embedder for every record of the
-// store that takes an embedding and holds none in this format. It is how an
+// store that can be embedded and has no vector in this format. It is how an
 // application moves to a new embedding model.
 //
 // It does the work in the call and returns when every such record holds the
@@ -247,7 +251,7 @@ type ReembedResult struct {
 //     record that a process without the pending embedder wrote while the
 //     processes were being replaced.
 //  3. Every process takes the new model as its active embedder.
-//  4. [Engine.CleanupEmbeddings] runs from an engine that holds no embedder of
+//  4. [Engine.CleanupEmbeddings] runs from an engine that has no embedder of
 //     the old model, once every process has taken the new one.
 //
 // A batch that the embedder refuses is split, so that only the text it refuses

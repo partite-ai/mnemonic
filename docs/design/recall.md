@@ -26,35 +26,52 @@ A recall names:
 - an optional conversation, which narrows the chunks to the ones it holds;
 - the types to search: chunk, fact, observation, and conclusion once that tier
   is built;
-- zero or more tags;
-- zero or more scope tags;
+- zero or more tag matches, each a key and the values of it to take;
 - an optional class: world or experience;
 - an optional window of time;
 - the boosts, which lift a record by what no search read;
 - the order to return the records in;
 - the token budget.
 
-A record matches when it carries any one of the tags. More tags therefore widen
-the result. A recall that names no tag matches every record of the partition.
+A record matches when it meets every match, and it meets one when it carries
+that key with any one of its values. The values of a match are alternatives and
+the matches are requirements, so more matches narrow the result and more values
+of one match widen it. A recall that names no match takes every record of the
+partition, and a match that names no value takes none.
 
-A scope tag named among the tags is matched like any other tag, so a recall that
-names `user:bob` also gets the facts of an unsliced scope that came from a
-document tagged `user:bob`. The scope tags of a recall narrow to what a scope
-produced: a fact or an observation matches when its own scope tag is any one of
-them. A chunk has no scope tag, because a scope reads a chunk and produces none,
-so scope tags narrow no chunk. A recall that names both returns the records that
-match both, and a recall that names no scope tag reads every scope. A store can
-keep the records of one scope tag together, so a recall that names its scope
-tags reads those records and no others.
+This is the shape a caller needs. A request tagged `team:engineering` and
+`team:ui` reads the records of either team, under one match of the key `team`. A
+request tagged `company:acme` and `user:bob` reads the records that carry both,
+under two matches. A caller that wants a union of two keys makes two recalls and
+reads the two results, which is what lets it weigh them against each other: one
+recall that merged them would fill one budget from one order, and the caller
+could not tell which match each record answered.
+
+A record holds one row for each tag it carries, and it carries as many values of
+a key as its source did, so a match of one key over several values reads them
+all. The key that a scope writes is the exception: the tag of a pass replaced
+what the source held under it, so a record holds one value of that key.
+
+The tag that a scope applies is matched like any other tag, and it is how a
+recall narrows to what one scope produced. A scope states the key it writes, and
+that key is its own: it need not be a key the content carries, and a record
+holds one tag under it, because the tag of its pass replaced what its source
+held under that key. A recall of that key and one value therefore reads the
+records of that pass and no others.
+
+A recall of a key that the content carries reads more widely, which is what it
+is for. A scope that matches `user` and is keyed `audience` produces facts
+tagged `audience:bob`, and those facts keep the `user:bob` they came with, so a
+recall of `user:bob` reads them beside the facts of every other scope that came
+from that document.
+
+An observation carries its scope tag and no other, so a recall of two tags
+matches no observation. Consolidation reads the observations of one scope tag
+value, which is one tag, so it is unaffected.
 
 A partition that declares one unsliced scope holds all of its content under the
-tag of that scope, so a recall for that scope tag reaches it and a recall with no
-tag reaches it as well. `partitioning.md` gives the two kinds of scope.
-
-Widening is the right default, because the ranked list and the budget do the
-work of narrowing. An intersection of tags is not expressible, and no caller
-needs one: consolidation reads the observations of one scope tag, which it names
-as a scope tag.
+tag of that scope, so a recall for that tag reaches it and a recall with no tag
+reaches it as well. `partitioning.md` gives the two kinds of scope.
 
 Mnemonic returns one ranked list and fills one budget from the top. Each record
 carries its text, its time, and its provenance. The application decides what to

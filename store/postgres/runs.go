@@ -32,7 +32,7 @@ func (c *conn) recordConsolidation(ctx context.Context, r store.ConsolidationRun
 	}
 	if _, err := c.q.consolidationRun.InsertConsolidationRun(ctx, &models.ConsolidationRunCreateParams{
 		PartitionID:   pid,
-		ScopeID:       idOf(int64(r.Scope)),
+		ScopeID:       nameOf((r.Scope)),
 		ScopeTagKey:   r.Tag.Key,
 		ScopeTagValue: r.Tag.Value,
 		Class:         string(r.Class),
@@ -77,10 +77,10 @@ func (c *conn) recordConsolidation(ctx context.Context, r store.ConsolidationRun
 	}); err != nil {
 		return fmt.Errorf("record what a consolidation pass did: %w", err)
 	}
-	if r.Scope == 0 {
+	if r.Scope == "" {
 		return nil
 	}
-	if err := c.q.consolidationRun.TrimConsolidationRuns(ctx, int64(r.Scope), string(r.Class),
+	if err := c.q.consolidationRun.TrimConsolidationRuns(ctx, string(r.Scope), string(r.Class),
 		r.Tag.Key, r.Tag.Value, consolidationRunCap); err != nil {
 		return fmt.Errorf("trim the runs of a group: %w", err)
 	}
@@ -133,7 +133,7 @@ func (c *conn) consolidationRuns(ctx context.Context, s store.RunSearch) (page.S
 		return out, err
 	}
 	rows, err := c.q.consolidationRun.ListConsolidationRuns(ctx, models.RunByTime, order(s.Order),
-		pid, cursorOf(s.Cursor), scopeIDOf(s.Scope),
+		pid, cursorOf(s.Cursor), scopeNameOf(s.Scope),
 		stampOf(s.Window.From), stampOf(s.Window.Before), limitOf(s.Limit))
 	if err != nil {
 		return out, fmt.Errorf("read what the passes of a partition did: %w", err)
@@ -152,7 +152,7 @@ func (c *conn) countConsolidationRuns(ctx context.Context, s store.RunSearch) (i
 	if err != nil || pid == 0 {
 		return 0, err
 	}
-	n, err := c.q.consolidationRun.CountConsolidationRuns(ctx, pid, scopeIDOf(s.Scope),
+	n, err := c.q.consolidationRun.CountConsolidationRuns(ctx, pid, scopeNameOf(s.Scope),
 		stampOf(s.Window.From), stampOf(s.Window.Before))
 	if err != nil {
 		return 0, fmt.Errorf("count what the passes of a partition did: %w", err)
@@ -279,10 +279,10 @@ func extractionRunFrom(r *models.ExtractionRun) store.ExtractionRun {
 	}
 }
 
-// scopeIDOf turns the scope a search of runs names into what a query reads.
-func scopeIDOf(s optional.Optional[store.ScopeID]) optional.Optional[int64] {
+// scopeNameOf turns the scope a search of runs names into what a query reads.
+func scopeNameOf(s optional.Optional[store.ScopeID]) optional.Optional[string] {
 	if !s.HasValue() {
-		return optional.Nil[int64]()
+		return optional.Nil[string]()
 	}
-	return optional.Of(int64(s.Value()))
+	return optional.Of(string(s.Value()))
 }

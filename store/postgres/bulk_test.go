@@ -38,16 +38,12 @@ func TestForgettingAPersonTakesTheContentAndWhatCameFromIt(t *testing.T) {
 
 	// A fact of each of Bob's documents, and one he wrote himself.
 	var all store.ScopeID
-	held, err := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{})
-	if err != nil {
-		t.Fatalf("Scopes() = %v", err)
-	}
-	all = store.ScopeID(held.Records[0].ID)
+	all = store.ScopeID(scopesOf("tenant")[0].ID)
 	for _, id := range ofBob {
 		factOfChunk(t, s, id, all, "a fact of Bob", store.Tag(bob))
 	}
 	factOfChunk(t, s, hers, all, "a fact of Jane", store.Tag(jane))
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text: "Bob prefers mornings", Class: mnemonic.ClassWorld, Tags: []mnemonic.Tag{bob},
 	}); err != nil {
 		t.Fatalf("WriteFact() = %v", err)
@@ -104,14 +100,10 @@ func TestARemovalByTagKeepsTheChainOfMergedFactsWhole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	held, err := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{})
-	if err != nil {
-		t.Fatalf("Scopes() = %v", err)
-	}
-	stays := factOfChunk(t, s, doc, store.ScopeID(held.Records[0].ID), "the claim, once")
+	stays := factOfChunk(t, s, doc, store.ScopeID(scopesOf("tenant")[0].ID), "the claim, once")
 
 	// A fact tagged for Bob replaced the fact that stays.
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text: "the claim, in full", Class: mnemonic.ClassWorld, Tags: []mnemonic.Tag{going},
 	}); err != nil {
 		t.Fatalf("WriteFact() = %v", err)

@@ -43,7 +43,7 @@ func linkFacts(ctx context.Context, tx store.WriteTx, sets ...[]store.EntityID) 
 			ObservedAt: time.Now().UTC(), Entities: ids,
 		}
 	}
-	return tx.PutFacts(ctx, 0, in)
+	return tx.PutFacts(ctx, store.Scope{}, in)
 }
 
 func TestCoOccurrenceResolvesANameThatSimilarityLeavesShort(t *testing.T) {
@@ -56,7 +56,7 @@ func TestCoOccurrenceResolvesANameThatSimilarityLeavesShort(t *testing.T) {
 	// and recency, which is under the merge threshold. The other name of the
 	// fact is Priya Raman, who has appeared beside Acme, and that term carries
 	// it over.
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text:     "Acme Corp renewed the contract",
 		Class:    mnemonic.ClassWorld,
 		Entities: []string{"Acme Corp", "Priya Raman"},
@@ -79,7 +79,7 @@ func TestANameWithNothingBesideItResolvesOnSimilarityAlone(t *testing.T) {
 
 	// The same name, with no other name on the fact. Nothing co-occurs, so the
 	// score stays under the threshold and the name becomes an entity.
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text:     "Acme Corp renewed the contract",
 		Class:    mnemonic.ClassWorld,
 		Entities: []string{"Acme Corp"},
@@ -104,7 +104,7 @@ func TestOneNameInTwoFactsCanResolveOntoTwoEntities(t *testing.T) {
 	// well reaches the entity that Priya has appeared beside, and the other
 	// creates a row.
 	for _, names := range [][]string{{"Acme Corp", "Priya Raman"}, {"Acme Corp"}} {
-		if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+		if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 			Text:     "Acme Corp renewed the contract",
 			Class:    mnemonic.ClassWorld,
 			Entities: names,
@@ -149,10 +149,10 @@ func TestALabelLinksToTheEntityOfItsExactName(t *testing.T) {
 			{Labels: []string{"topic:healthcare"}},
 			{Labels: []string{"topic:health"}},
 			// A name of the call that is the name of a label matches the
-			// entity of that label, and writes no second one.
+			// entity of that label, and does not write a second one.
 			{Names: []string{"topic:healthy"}, Labels: []string{"topic:healthy"}},
 			// A label that a second fact of the call holds links to the entity
-			// the first one made, and writes no second one.
+			// the first one made, and does not write a second one.
 			{Labels: []string{"topic:healthcare"}},
 		}, time.Now().UTC())
 		return err
@@ -310,7 +310,7 @@ func TestAPairOfARemovedFactResolvesNoName(t *testing.T) {
 		t.Fatalf("DeleteFacts() = %v", err)
 	}
 
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text:     "Acme Corp renewed the contract",
 		Class:    mnemonic.ClassWorld,
 		Entities: []string{"Acme Corp", "Priya Raman"},
@@ -409,7 +409,7 @@ func TestAWrittenFactCountsTheEntitiesItNames(t *testing.T) {
 	// Two facts, in two writes, that name the same two things. Each fact
 	// counts one time.
 	for range 2 {
-		if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+		if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 			Text:       "Priya Raman leads the Acme Corporation account",
 			Class:      mnemonic.ClassWorld,
 			ObservedAt: at,
@@ -452,20 +452,15 @@ func TestWriteFactRefusesAnEntityOfAnotherPartition(t *testing.T) {
 
 	// A written fact needs a scope to hold it, and a new partition holds none.
 	for _, p := range []mnemonic.Partition{"alice", "bravo"} {
-		if err := e.CreatePartition(ctx, p); err != nil {
-			t.Fatalf("CreatePartition(%q) = %v", p, err)
-		}
-		if _, err := e.CreateScope(ctx, p, mnemonic.ScopeCreateInput{
-			Name: "All", Kind: mnemonic.ScopeUnsliced,
-			Key: allScopeKey, Value: allScopeValue,
-		}); err != nil {
-			t.Fatalf("CreateScope(%q) = %v", p, err)
-		}
+		declareScope(t, p, mnemonic.Scope{
+			Kind: mnemonic.ScopeUnsliced,
+			Key:  allScopeKey, Value: allScopeValue,
+		})
 	}
 
 	write := func(p mnemonic.Partition, f mnemonic.WrittenFact) error {
 		f.Class = mnemonic.ClassWorld
-		return e.WriteFact(ctx, p, f)
+		return e.WriteFact(ctx, p, scopesOf(p), f)
 	}
 	if err := write("alice", mnemonic.WrittenFact{
 		Text: "Alice ships on Friday", Entities: []string{"Alice"},
@@ -525,9 +520,6 @@ func TestPutFactsRefusesAnEntityOfAnotherPartition(t *testing.T) {
 	entityIn := func(p store.Partition, name string) store.EntityID {
 		var id store.EntityID
 		if err := s.Write(ctx, p, func(ctx context.Context, tx store.WriteTx) error {
-			if err := tx.CreatePartition(ctx); err != nil {
-				return err
-			}
 			made, err := tx.CreateEntities(ctx, []store.NewEntity{{Name: name, Normalized: name}})
 			if err != nil {
 				return err
@@ -581,9 +573,6 @@ func TestTheEntityGraphReadsNothingOfAnotherPartition(t *testing.T) {
 
 	var alice, ada store.EntityID
 	if err := s.Write(ctx, "alice", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.CreatePartition(ctx); err != nil {
-			return err
-		}
 		made, err := tx.CreateEntities(ctx, []store.NewEntity{
 			{Name: "alice", Normalized: "alice"},
 			{Name: "ada", Normalized: "ada"},
@@ -597,12 +586,6 @@ func TestTheEntityGraphReadsNothingOfAnotherPartition(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write the graph of alice: %v", err)
 	}
-	if err := s.Write(ctx, "bravo", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.CreatePartition(ctx)
-	}); err != nil {
-		t.Fatalf("create bravo: %v", err)
-	}
-
 	read := func(p store.Partition) (degrees, pairs map[store.EntityID]int64) {
 		t.Helper()
 		if err := s.Read(ctx, p, func(ctx context.Context, tx store.ReadTx) error {

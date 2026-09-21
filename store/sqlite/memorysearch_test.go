@@ -20,13 +20,13 @@ func claims(t *testing.T, s *Store) map[string]store.RecordRef {
 				Text:   "Bob mentioned Lisbon once in passing while talking about the weather",
 				Class:  store.ClassWorld,
 				Origin: store.OriginInferred,
-				Tags:   []store.Tag{allTag},
+				Tags:   []store.Tag{{Key: allTag.Key, Value: allTag.Value}},
 			},
 			{
 				Text:   "The build pipeline runs on Kubernetes",
 				Class:  store.ClassWorld,
 				Origin: store.OriginInferred,
-				Tags:   []store.Tag{allTag},
+				Tags:   []store.Tag{{Key: allTag.Key, Value: allTag.Value}},
 			},
 		})
 		if err != nil {
@@ -162,16 +162,16 @@ func TestASeedEntityIsReadInTheEntitiesColumnAlone(t *testing.T) {
 		ids, err := putFacts(ctx, tx, chunk, pass.Scope, []store.FactInput{
 			{
 				Text: "Bob moved to Lisbon", Class: store.ClassWorld,
-				Origin: store.OriginInferred, Tags: []store.Tag{allTag},
+				Origin: store.OriginInferred, Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}},
 				Entities: ents,
 			},
 			{
 				Text: "the " + token + " highway is closed", Class: store.ClassWorld,
-				Origin: store.OriginInferred, Tags: []store.Tag{allTag},
+				Origin: store.OriginInferred, Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}},
 			},
 			{
 				Text: "the weather there is mild", Class: store.ClassWorld,
-				Origin: store.OriginInferred, Tags: []store.Tag{allTag},
+				Origin: store.OriginInferred, Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}},
 				Entities: ents[1:],
 			},
 		})

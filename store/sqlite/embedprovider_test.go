@@ -31,9 +31,7 @@ func providerEngine(t *testing.T, s *Store, p embedding.Provider) *mnemonic.Engi
 	t.Helper()
 	e, err := mnemonic.New(s,
 		mnemonic.WithEmbeddingProvider(p),
-		mnemonic.WithWorkers(2),
-		mnemonic.WithWorkFailurePolicy(quiet),
-	)
+		mnemonic.WithWorkFailurePolicy(quiet))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
@@ -68,7 +66,7 @@ func TestAPartitionWithNoEmbedderTakesNoVector(t *testing.T) {
 	// The second partition has no embedder, so its embedding work stays in the
 	// queue for a process that can run it.
 	p := mnemonic.Partition("two")
-	prepareIn(t, e, p)
+	prepareIn(t, p)
 	if _, err := e.Ingest(t.Context(), p, mnemonic.DocumentInput{},
 		strings.NewReader("Ann moved to Lisbon in April.")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
@@ -83,7 +81,7 @@ func TestAProviderThatFailsLeavesTheEmbeddingWorkInTheQueue(t *testing.T) {
 	e := providerEngine(t, s, failingProvider{})
 
 	p := mnemonic.Partition("one")
-	prepareIn(t, e, p)
+	prepareIn(t, p)
 	if _, err := e.Ingest(t.Context(), p, mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to San Francisco in March.")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
@@ -97,8 +95,7 @@ func TestAnEmbedderAndAnEmbeddingProviderIsAFault(t *testing.T) {
 	s := open(t)
 	_, err := mnemonic.New(s,
 		mnemonic.WithEmbedder(namedEmbedder{"first", 3}),
-		mnemonic.WithEmbeddingProvider(byPartition{}),
-	)
+		mnemonic.WithEmbeddingProvider(byPartition{}))
 	if err == nil {
 		t.Error("New() = nil, want an error for an engine given both")
 	}

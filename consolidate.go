@@ -87,7 +87,7 @@ type ConsolidationResult struct {
 	Failed int
 
 	// Split is how many observations a split call took apart. An observation
-	// reaches that call by growing past the budget it was given, and a call
+	// gets to that call by growing past the budget it was given, and a call
 	// that decides the observation is one thing fills the budget again.
 	Split int
 
@@ -274,229 +274,30 @@ type RunSearch struct {
 
 // ErrNoConsolidator reports a consolidation pass on an engine that has no model
 // to run it with: one that was given no model provider, or whose provider
-// answered with none. [WithModelProvider] supplies the provider.
+// answered with none. The pass goes back in the queue for a process that has
+// one. Use [WithModelProvider] to supply the provider.
 var ErrNoConsolidator = errors.New("mnemonic: the engine has no consolidator")
 
-// ErrPassFailed reports a consolidation pass that stopped before it read
-// everything that was pending. [Engine.Consolidate] and
-// [Engine.ConsolidateScope] return it wrapped, with the reason each pass
-// recorded, and the result beside it holds what every pass committed before it
-// stopped.
-//
-// A pass commits one batch at a time, so what a stopped pass wrote stays. The
-// facts it did not read stay pending and its job stays in the queue, so the
-// answer is usually to run again rather than to act on the error.
-// [Engine.ConsolidationRuns] returns the record of each pass.
-var ErrPassFailed = errors.New("mnemonic: a consolidation pass stopped")
-
-// Consolidate builds observations from the facts that are pending in a
-// partition, and returns what its passes did together.
-//
-// It queues a pass for every group of the partition that holds a fact no pass
-// has read or an observation that lost one, waits for those passes to run, and
-// adds up the record each of them wrote. A group is the records of one scope
-// that hold one scope tag value and one class, and an observation belongs to
-// one group. [Engine.ConsolidationRuns] returns those records one by one, for a
-// caller that wants them by group. The passes run on the worker pool, so the
-// groups of a partition consolidate beside each other and an engine that runs
-// no work waits for the process that does.
-//
-// A scope that is not enabled gets no pass, and its pending facts and the
-// observations it has to write again wait until it is enabled.
-//
-// A pass drains the pending set of its group: it reads the facts that
-// consolidation has not read, puts each of them in front of the model beside
-// the observations it matched, and writes what the model decides. A fact that
-// no observation takes goes back to the model in a later batch of the same
-// pass. The pass ends when no observation takes a fact of a whole page;
-// [ConsolidationResult.Unassigned] counts what was left, and the next pass
-// tries those facts again.
-//
-// The queue holds one consolidation job for a group. A group whose pass is
-// already queued or already running takes no second one, and this waits for the
-// pass that holds it. That pass reads the facts that were pending when it
-// started, so a fact written since waits for the pass after it.
-//
-// A pass records what it did when it ends, whether it finished or stopped, and
-// that record is what the wait waits for. A pass that stopped therefore comes
-// back with the reason, and its job stays in the queue for the retry that the
-// failure policy allows. This returns [ErrPassFailed] where any pass stopped,
-// wrapping the reason each one recorded, and the result beside it holds what
-// every pass committed.
-//
-// The call is cancellable. Cancelling it stops the wait and not the passes,
-// which run to their end on the pool, and each of them commits its work one
-// batch at a time.
-//
-// It returns [ErrNoConsolidator] when this engine has no model to run a pass
-// with. [Engine.PlanConsolidation] queues the passes without waiting, which is
-// what a process that leaves the work to another one calls.
-func (e *Engine) Consolidate(ctx context.Context, p Partition) (*ConsolidationResult, error) {
-	return e.consolidate(ctx, p, optional.Nil[store.ScopeID]())
-}
-
-// ConsolidateScope runs the passes over one scope of a partition and returns
-// what they did together.
-//
-// It queues a pass for each group of the scope that holds work, waits for
-// them, and reads what they recorded, in the way that [Engine.Consolidate]
-// does for every scope of a partition. A scope that holds no pending fact and
-// no observation that lost one is no error: nothing is queued, and the result
-// holds nothing. A scope that is not enabled returns [ErrScopeDisabled].
-//
-// It returns [ErrPassFailed] where a pass stopped before it read everything
-// that was pending.
-func (e *Engine) ConsolidateScope(ctx context.Context, p Partition, id ScopeID) (*ConsolidationResult, error) {
-	return e.consolidate(ctx, p, optional.Of(store.ScopeID(id)))
-}
-
-// consolidate queues the passes, waits for them, and adds up what they did.
-func (e *Engine) consolidate(ctx context.Context, p Partition, only optional.Optional[store.ScopeID]) (*ConsolidationResult, error) {
-	var out ConsolidationResult
-	if e.models == nil {
-		return &out, ErrNoConsolidator
-	}
-	started := time.Now()
-	groups, err := e.queuePasses(ctx, p, only)
-	if err != nil {
-		return &out, err
-	}
-	runs, err := e.awaitPasses(ctx, p, started, groups)
-	var stopped []error
-	scopes := make(map[ScopeID]bool)
-	for _, r := range runs {
-		out.add(r.ConsolidationResult)
-		scopes[r.Scope] = true
-		if r.Error != "" {
-			stopped = append(stopped, fmt.Errorf("scope %d, %s=%s, %s: %s",
-				r.Scope, r.Tag.Key, r.Tag.Value, r.Class, r.Error))
-		}
-	}
-	out.Scopes = len(scopes)
-	if err != nil {
-		return &out, err
-	}
-	// A pass records the reason it stopped rather than failing the wait, so
-	// the reasons are read from the records and returned together. Without
-	// this a call whose passes all stopped reads as a call that did nothing.
-	if len(stopped) > 0 {
-		return &out, fmt.Errorf("%w: %d of %d: %w", ErrPassFailed,
-			len(stopped), len(runs), errors.Join(stopped...))
-	}
-	return &out, nil
-}
-
 // queuePasses writes the pass of every group of a partition that has something
-// to read, and returns the groups it named. The store finds the groups and
-// writes the jobs in its own statements.
+// to read, among the scopes given, and returns the groups it queued. The store
+// finds the groups and writes the jobs in its own statements.
 //
-// A scope that is not enabled has no pass written, and a call for that one
-// scope returns [ErrScopeDisabled]. The queue holds one consolidation job for a
-// group, so a group whose pass is already queued or already running takes no
-// second one and comes back with the rest, and the wait below covers it.
-func (e *Engine) queuePasses(ctx context.Context, p Partition, only optional.Optional[store.ScopeID]) ([]store.ConsolidationGroup, error) {
-	var scope store.ScopeID
-	if only.HasValue() {
-		scope = only.Value()
+// The queue allows one consolidation job per group, so a group whose pass is
+// already queued or running does not get a second one, and comes back with the
+// rest.
+func (e *Engine) queuePasses(ctx context.Context, p Partition, scopes []Scope) ([]store.ConsolidationGroup, error) {
+	held, err := storeScopes(scopes)
+	if err != nil {
+		return nil, err
 	}
 	var out []store.ConsolidationGroup
-	err := e.store.Write(ctx, store.Partition(p), func(ctx context.Context, tx store.WriteTx) error {
+	err = e.store.Write(ctx, store.Partition(p), func(ctx context.Context, tx store.WriteTx) error {
 		var err error
-		out, err = tx.QueueConsolidation(ctx, scope)
+		out, err = tx.QueueConsolidation(ctx, held)
 		return err
 	})
 	return out, translate(err)
 }
-
-// awaitPasses waits for the passes of these groups and returns what each of
-// them recorded.
-//
-// A pass records what it did when it ends, whether it finished or stopped, so
-// the record is what says a pass is over. The wait ends when every group has
-// one, and it ends early when the queue holds none of the work of their scopes
-// any more: a pass whose job was abandoned, or whose scope was removed, records
-// nothing and nothing else will.
-func (e *Engine) awaitPasses(ctx context.Context, p Partition, started time.Time, groups []store.ConsolidationGroup) ([]ConsolidationRun, error) {
-	if len(groups) == 0 {
-		return nil, nil
-	}
-	want := make(map[store.ConsolidationGroup]bool, len(groups))
-	var subjects []store.RecordRef
-	named := make(map[store.ScopeID]bool)
-	for _, g := range groups {
-		want[g] = true
-		if !named[g.Scope] {
-			named[g.Scope] = true
-			subjects = append(subjects, store.RecordRef{Type: store.RecordScope, ID: int64(g.Scope)})
-		}
-	}
-	set := store.JobSet{Type: store.JobConsolidate, Subjects: subjects}
-
-	for {
-		runs, err := e.passesSince(ctx, p, started, want)
-		if err != nil {
-			return nil, err
-		}
-		if len(runs) == len(want) {
-			return runs, nil
-		}
-		var left int
-		err = e.store.Read(ctx, store.Partition(p), func(ctx context.Context, tx store.ReadTx) error {
-			var err error
-			left, err = tx.CountJobs(ctx, set)
-			return err
-		})
-		if err != nil {
-			return runs, fmt.Errorf("mnemonic: read the passes that are waiting: %w", err)
-		}
-		if left == 0 {
-			return runs, nil
-		}
-		select {
-		case <-ctx.Done():
-			return runs, ctx.Err()
-		case <-time.After(passPoll):
-		}
-	}
-}
-
-// passesSince returns the runs that these groups recorded at or after a time,
-// the first of each group.
-func (e *Engine) passesSince(ctx context.Context, p Partition, started time.Time, want map[store.ConsolidationGroup]bool) ([]ConsolidationRun, error) {
-	var out []ConsolidationRun
-	err := e.store.Read(ctx, store.Partition(p), func(ctx context.Context, tx store.ReadTx) error {
-		cursor := ""
-		seen := make(map[store.ConsolidationGroup]bool, len(want))
-		for {
-			var s store.RunSearch
-			s.Cursor, s.Limit = cursor, runPage
-			s.Window = store.TimeWindow{From: started}
-			held, err := tx.ConsolidationRuns(ctx, s)
-			if err != nil {
-				return err
-			}
-			for _, r := range held.Records {
-				g := store.ConsolidationGroup{Scope: r.Scope, Tag: r.Tag, Class: r.Class}
-				if want[g] && !seen[g] {
-					seen[g] = true
-					out = append(out, consolidationRunOf(r))
-				}
-			}
-			if held.Last || held.Cursor == "" {
-				return nil
-			}
-			cursor = held.Cursor
-		}
-	})
-	return out, translate(err)
-}
-
-// passPoll is how long a wait for a pass holds between two looks, and runPage
-// how many records one read of them takes.
-const (
-	passPoll = 250 * time.Millisecond
-	runPage  = 200
-)
 
 // consolidateWork runs the pass of one consolidation group that the queue
 // holds.
@@ -508,7 +309,7 @@ const (
 //
 // The pass records what it did before the job leaves the queue, so a caller
 // that waited for this job reads that record.
-func (e *Engine) consolidateWork(ctx context.Context, w WorkItem) error {
+func (e *Engine) consolidateWork(ctx context.Context, w WorkItem, scopes []store.Scope) error {
 	job := w.job
 	if job.Subject.Type != store.RecordScope {
 		return w.failed(ctx, WorkFailure{
@@ -526,7 +327,7 @@ func (e *Engine) consolidateWork(ctx context.Context, w WorkItem) error {
 	// the queue, so every one of those commits writes through the store the
 	// claimant fences.
 	pass := e.consolidation.WithStore(w.claim.FencedStore())
-	if _, err := pass.RunGroup(ctx, job.Partition, store.ConsolidationGroup{
+	if _, err := pass.RunGroup(ctx, job.Partition, scopes, store.ConsolidationGroup{
 		Scope: store.ScopeID(job.Subject.ID),
 		Tag:   group.Tag,
 		Class: group.Class,
@@ -585,7 +386,7 @@ func consolidationRunOf(r store.ConsolidationRun) ConsolidationRun {
 	}
 }
 
-// ConsolidationRuns returns one page of what the passes of a partition did.
+// ConsolidationRuns returns one page of what a partition's passes did.
 //
 // A pass writes one record for the group it reads, and a store keeps the
 // newest of them for each group. An application reads them to see what its
@@ -638,7 +439,9 @@ func (e *Engine) CountExtractionRuns(ctx context.Context, p Partition, s RunSear
 }
 
 // add gathers what one pass did into the total of a call.
-func (c *ConsolidationResult) add(o ConsolidationResult) {
+// Add sums another result into this one, for an application that runs the
+// passes of a partition itself and wants the totals.
+func (c *ConsolidationResult) Add(o ConsolidationResult) {
 	c.Facts += o.Facts
 	c.Refused += o.Refused
 	c.Unassigned += o.Unassigned

@@ -8,7 +8,7 @@ import (
 
 type ExtractionCreateParams struct {
 	ChunkID   int64 `modelg:"pk"`
-	ScopeID   int64
+	ScopeID   string
 	CreatedAt time.Time
 	JobID     optional.Optional[int64]
 	BatchKey  optional.Optional[string]
@@ -16,7 +16,7 @@ type ExtractionCreateParams struct {
 
 type ExtractionUpdateParams struct {
 	ChunkID   optional.Optional[int64] `modelg:"pk"`
-	ScopeID   optional.Optional[int64]
+	ScopeID   optional.Optional[string]
 	CreatedAt optional.Optional[time.Time]
 	JobID     optional.Optional[int64]
 	BatchKey  optional.Optional[string]

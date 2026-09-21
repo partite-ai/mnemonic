@@ -38,7 +38,7 @@ func (q *generatedConsolidationRunQueries) getDb() modelg.DB {
 
 var _ consolidationRunQueries = (*generatedConsolidationRunQueries)(nil)
 
-func (q *generatedConsolidationRunQueries) CountConsolidationRuns(ctx context.Context, partitionID int64, scopeID optional.Optional[int64], from optional.Optional[time.Time], before optional.Optional[time.Time]) (int64, error) {
+func (q *generatedConsolidationRunQueries) CountConsolidationRuns(ctx context.Context, partitionID int64, scopeID optional.Optional[string], from optional.Optional[time.Time], before optional.Optional[time.Time]) (int64, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -56,7 +56,7 @@ func (q *generatedConsolidationRunQueries) CountConsolidationRuns(ctx context.Co
 	sqlText__ += " "
 	if scopeID.HasValue() {
 		sqlText__ += "AND r.scope_id = "
-		sqlText__ += vars__.CreatePlaceholder("scope_id", converters.Valuer(scopeID, func(src__ int64) driver.Valuer {
+		sqlText__ += vars__.CreatePlaceholder("scope_id", converters.Valuer(scopeID, func(src__ string) driver.Valuer {
 			return basicValuer{src: src__}
 		}))
 		sqlText__ += " "
@@ -136,7 +136,7 @@ func (q *generatedConsolidationRunQueries) InsertConsolidationRun(ctx context.Co
 	sqlText__ += vars__.CreatePlaceholder("partition_id", params.PartitionID)
 	sqlText__ += " "
 	sqlText__ += ", "
-	sqlText__ += vars__.CreatePlaceholder("scope_id", converters.Valuer(params.ScopeID, func(src__ int64) driver.Valuer {
+	sqlText__ += vars__.CreatePlaceholder("scope_id", converters.Valuer(params.ScopeID, func(src__ string) driver.Valuer {
 		return basicValuer{src: src__}
 	}))
 	sqlText__ += " "
@@ -256,7 +256,7 @@ func (q *generatedConsolidationRunQueries) InsertConsolidationRun(ctx context.Co
 
 	rowIter__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
 
-	cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *int64) sql.Scanner {
+	cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *string) sql.Scanner {
 		return basicScanner{dest: dst__}
 	})
 
@@ -417,7 +417,7 @@ func (q *generatedConsolidationRunQueries) InsertConsolidationRun(ctx context.Co
 
 }
 
-func (q *generatedConsolidationRunQueries) ListConsolidationRuns(ctx context.Context, sort RunSort, order Order, partitionID int64, cursor optional.Optional[string], scopeID optional.Optional[int64], from optional.Optional[time.Time], before optional.Optional[time.Time], limit optional.Optional[int64]) (PagedRowSet[ConsolidationRun, string], error) {
+func (q *generatedConsolidationRunQueries) ListConsolidationRuns(ctx context.Context, sort RunSort, order Order, partitionID int64, cursor optional.Optional[string], scopeID optional.Optional[string], from optional.Optional[time.Time], before optional.Optional[time.Time], limit optional.Optional[int64]) (PagedRowSet[ConsolidationRun, string], error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -452,7 +452,7 @@ func (q *generatedConsolidationRunQueries) ListConsolidationRuns(ctx context.Con
 	}
 	if scopeID.HasValue() {
 		sqlText__ += "AND r.scope_id = "
-		sqlText__ += vars__.CreatePlaceholder("scope_id", converters.Valuer(scopeID, func(src__ int64) driver.Valuer {
+		sqlText__ += vars__.CreatePlaceholder("scope_id", converters.Valuer(scopeID, func(src__ string) driver.Valuer {
 			return basicValuer{src: src__}
 		}))
 		sqlText__ += " "
@@ -507,7 +507,7 @@ func (q *generatedConsolidationRunQueries) ListConsolidationRuns(ctx context.Con
 
 		var result__ PagedRow[ConsolidationRun, string]
 
-		cvt__5 := converters.Scanner(&result__.Row.ScopeID, func(dst__ *int64) sql.Scanner {
+		cvt__5 := converters.Scanner(&result__.Row.ScopeID, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 
@@ -662,7 +662,7 @@ func (q *generatedConsolidationRunQueries) ListConsolidationRuns(ctx context.Con
 
 }
 
-func (q *generatedConsolidationRunQueries) TrimConsolidationRuns(ctx context.Context, scopeID int64, class string, key string, value string, cap int64) error {
+func (q *generatedConsolidationRunQueries) TrimConsolidationRuns(ctx context.Context, scopeID string, class string, key string, value string, cap int64) error {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error

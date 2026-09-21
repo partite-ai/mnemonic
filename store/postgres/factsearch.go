@@ -15,21 +15,19 @@ func timeWindow(w store.TimeWindow) models.TimeWindow {
 // into a query. A chunk holds neither a time nor a tag of its own, so the query
 // joins the document it came from and this reads both from that document.
 func chunkFilter(f store.RecallFilter) models.ChunkFilter {
-	out := models.ChunkFilter{Table: "d", TimeWindow: timeWindow(f.TimeWindow)}
-	for _, t := range f.Tags {
-		out.Tags = append(out.Tags, models.FactTag{Key: t.Key, Value: t.Value})
+	return models.ChunkFilter{
+		Table: "d", TimeWindow: timeWindow(f.TimeWindow), Tags: modelMatches(f.Tags),
 	}
-	return out
 }
 
-// modelTags returns tags as a filter holds them.
-func modelTags(tags []store.Tag) []models.Tag {
-	if len(tags) == 0 {
+// modelMatches returns the tag matches of a recall as a filter holds them.
+func modelMatches(matches []store.TagMatch) []models.TagMatch {
+	if len(matches) == 0 {
 		return nil
 	}
-	out := make([]models.Tag, len(tags))
-	for i, t := range tags {
-		out[i] = models.Tag{Key: t.Key, Value: t.Value}
+	out := make([]models.TagMatch, len(matches))
+	for i, m := range matches {
+		out[i] = models.TagMatch{Key: m.Key, Values: m.Values}
 	}
 	return out
 }

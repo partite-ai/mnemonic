@@ -19,9 +19,9 @@ import (
 func runPass(t *testing.T, s *Store, scope store.ScopeID, opts ...mnemonic.Option) *mnemonic.ConsolidationResult {
 	t.Helper()
 	e := consolidating(t, s, opts...)
-	got, err := e.ConsolidateScope(t.Context(), "tenant", mnemonic.ScopeID(scope))
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
-		t.Fatalf("ConsolidateScope() = %v", err)
+		t.Fatalf("runPasses() = %v", err)
 	}
 	return got
 }
@@ -143,7 +143,7 @@ func TestARebuildGivesBackTheFactsItsTextLeftOut(t *testing.T) {
 			return store.FactInput{
 				Text: text, Class: store.ClassWorld, Origin: store.OriginInferred,
 				ObservedAt: time.Date(2024, 3, 15, 12, 0, 0, 0, time.UTC),
-				Tags:       []store.Tag{allTag}, Tokens: 8, Period: period,
+				Tags:       []store.Tag{{Key: allTag.Key, Value: allTag.Value}}, Tokens: 8, Period: period,
 			}
 		}
 		var err error
@@ -348,8 +348,8 @@ func TestARebuildThatCannotEmbedFailsThePass(t *testing.T) {
 	}}
 	e := consolidating(t, s, consolidatesWith(c),
 		mnemonic.WithEmbedder(&haltingEmbedder{stopped: true}))
-	if _, err := e.ConsolidateScope(t.Context(), "tenant", mnemonic.ScopeID(pass.Scope)); !errors.Is(err, mnemonic.ErrPassFailed) {
-		t.Fatalf("ConsolidateScope() = %v, want ErrPassFailed", err)
+	if _, err := runPasses(t, e, "tenant"); !errors.Is(err, errPassStopped) {
+		t.Fatalf("runPasses() = %v, want a pass that stopped", err)
 	}
 	if got := dirtyCount(t, s, pass.Scope); got != 1 {
 		t.Errorf("%d observations are dirty, want the one the pass could not embed", got)
@@ -383,7 +383,7 @@ func TestThePlannerQueuesAPassForAScopeThatHoldsOnlyADirtyObservation(t *testing
 	anObservation(t, s, pass, facts)
 
 	// Every fact has been read by a pass, so nothing is pending and the scope
-	// holds no work but the mark that the removal leaves.
+	// has no work but the mark that the removal leaves.
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		return tx.MarkConsolidated(ctx, facts)
 	}); err != nil {
@@ -395,7 +395,7 @@ func TestThePlannerQueuesAPassForAScopeThatHoldsOnlyADirtyObservation(t *testing
 	}
 
 	e := consolidating(t, s)
-	if err := e.PlanConsolidation(t.Context()); err != nil {
+	if err := e.PlanConsolidate(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanConsolidation() = %v", err)
 	}
 	if got := count(t, s, `SELECT count(*) FROM jobs`); got != 0 {
@@ -411,7 +411,7 @@ func TestThePlannerQueuesAPassForAScopeThatHoldsOnlyADirtyObservation(t *testing
 		t.Fatalf("%d observations are dirty, want the one that lost a fact", dirty)
 	}
 
-	if err := e.PlanConsolidation(t.Context()); err != nil {
+	if err := e.PlanConsolidate(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanConsolidation() = %v", err)
 	}
 	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'consolidate'`); got != 1 {

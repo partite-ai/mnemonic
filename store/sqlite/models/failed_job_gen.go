@@ -11,7 +11,7 @@ type FailedJobCreateParams struct {
 	PartitionID      int64
 	Type             string
 	SubjectType      string
-	SubjectID        int64
+	SubjectID        string
 	Payload          []byte
 	Attempts         int64
 	LastFailedAt     optional.Optional[time.Time]
@@ -29,7 +29,7 @@ type FailedJobUpdateParams struct {
 	PartitionID      optional.Optional[int64]
 	Type             optional.Optional[string]
 	SubjectType      optional.Optional[string]
-	SubjectID        optional.Optional[int64]
+	SubjectID        optional.Optional[string]
 	Payload          optional.Optional[[]byte]
 	Attempts         optional.Optional[int64]
 	LastFailedAt     optional.Optional[time.Time]

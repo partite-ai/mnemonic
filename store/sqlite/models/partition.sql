@@ -11,33 +11,11 @@ SELECT * FROM partitions WHERE id = :partition_id;
 SELECT id FROM partitions WHERE key = :key;
 
 -- name: InsertPartition
--- Writes a partition. It returns no row when the store already holds that key,
--- which is how a create reports that it wrote nothing. A partition is written
--- with no scope: the application declares each one it wants.
+-- Interns the key of a partition. It returns no row when the store already
+-- holds that key, which is how the insert reports that it wrote nothing.
 INSERT INTO partitions (key) VALUES (:key)
 ON CONFLICT (key) DO NOTHING
 RETURNING id;
-
--- name: ListPartitions
--- One page of the partitions of a store. The cursor of a row is the key it is
--- ordered by, and the flag on the last row says whether any more follow.
-SELECT
-    p.*,
-    :sort! AS __cursor,
-    lead(p.id) OVER (ORDER BY :sort! :order!) IS NULL AS __last
-FROM partitions p
-WHERE 1 = 1
---when :cursor.HasValue
-  AND :sort! :order!compare :cursor
---endwhen
-ORDER BY :sort! :order!
---when :limit.HasValue
-LIMIT :limit
---endwhen
-;
-
--- name: CountPartitions
-SELECT count(*) FROM partitions;
 
 -- name: DeletePartition
 -- Every record of a partition goes with it, through the keys that name it.

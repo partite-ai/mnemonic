@@ -140,8 +140,7 @@ produced it, and nothing marks a fact without writing what it produced.
 The mark is a field of its own. Consolidation writes no general "last changed"
 time on a fact, because the staleness of a focus reads changes to the material
 under a scope, and a mark that looked like a change would make every pass mark
-every conclusion stale and run focus work over material that did not move. Work
-is scheduled from fields that exist for scheduling.
+every conclusion stale and run focus work over material that did not move. Work is planned from the fields that exist for planning.
 
 ### What the call is asked to do
 
@@ -367,8 +366,8 @@ relation records.
 
 ### Triggers
 
-Consolidation runs on a schedule, and when the application asks for it.
-`ingest.md` gives the work that produces the facts it reads.
+Consolidation runs when the application plans it. `ingest.md` gives the work
+that produces the facts it reads.
 
 A pass covers one group of a scope: the facts and observations of that scope
 that hold one scope tag value and one class. An observation holds one of each,
@@ -378,14 +377,14 @@ writing again the observations of its group that lost a fact.
 
 One pass of a group runs at a time, and the job that carries it is what keeps
 to that: the queue holds one pass for a group, and one claimant holds that one.
-Every pass comes from a job, the call that an application makes included: it
-queues the passes of the groups that have something to read, waits for them,
-and reads what they recorded. A second call that arrives while a pass runs
-therefore waits for that pass rather than starting one beside it.
+Every pass comes from a job. A planning run queues the passes of the groups that
+have something to read, and a planning run that arrives while a pass runs queues
+no second pass for its group.
 
-The worker pool decides how many passes run at a time. A pass makes no more
-calls of one kind at a time than the width of a wave, so the calls one pass
-makes are bounded by that width, and the calls of a fleet by its workers.
+The application decides how many passes run at a time, because it takes the work
+off the queue. A pass makes no more calls of one kind at a time than the width
+of a wave, so the calls one pass makes are bounded by that width, and the calls
+of a fleet by how much work it takes.
 
 ### What a pass records
 
@@ -404,15 +403,14 @@ Extraction records the same way: one record for each batch of chunks and each
 merge over a boundary, holding the chunks it read, the facts it wrote, the
 calls it made and what they cost. `ingest.md` gives that work.
 
-The periodic work that `queue.md` gives finds the groups that hold work and
-queues one pass for each. The passes run on the pool, so a store of many
-partitions consolidates as many groups at a time as the fleet has workers.
+The planning that `queue.md` gives finds the groups of a partition that hold
+work and queues one pass for each. The application runs those passes, so a store
+of many partitions consolidates as many groups at a time as the fleet takes work
+for.
 
-The application can call the operation instead, for one scope or for every
-scope of a partition, and turn the schedule off. The call is cancellable, and
-cancellation is safe: mnemonic commits its work in units, so a cancelled call
-loses at most the unit in flight and the store still holds the rest as
-pending.
+A pass is cancellable, and cancellation is safe: mnemonic commits its work in
+units, so a cancelled pass loses at most the unit in flight and the store still
+holds the rest as pending.
 
 ## Focus and conclusion
 

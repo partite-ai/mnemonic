@@ -4,12 +4,9 @@ package models
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
-	"github.com/partite-ai/mnemonic/store/postgres/converters"
 	"github.com/partite-ai/modelg"
-	"github.com/partite-ai/optional"
 	"strings"
 )
 
@@ -36,54 +33,6 @@ func (q *generatedPartitionQueries) getDb() modelg.DB {
 }
 
 var _ partitionQueries = (*generatedPartitionQueries)(nil)
-
-func (q *generatedPartitionQueries) CountPartitions(ctx context.Context) (int64, error) {
-	var sqlText__ string
-	vars__ := q.db.CreateVariablesScope()
-	var queryBuildErrs__ []error
-	collectErr__ := func(s string, err error) string {
-		if err != nil {
-			queryBuildErrs__ = append(queryBuildErrs__, err)
-		}
-		return s
-	}
-	_ = collectErr__
-
-	sqlText__ += "SELECT count(*) FROM partitions; "
-
-	var result__ int64
-
-	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
-		return result__, buildErr
-	}
-
-	rowIter__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
-
-	var targets__ []any
-
-	for row__, err__ := range rowIter__ {
-		if err__ != nil {
-			return result__, err__
-		}
-
-		if targets__ == nil {
-
-			targets__ = []any{
-
-				&result__,
-			}
-
-		}
-
-		if err := row__.Scan(targets__...); err != nil {
-			return result__, err
-		}
-		return result__, nil
-	}
-
-	return result__, sql.ErrNoRows
-
-}
 
 func (q *generatedPartitionQueries) DeleteFailedJobsOfPartition(ctx context.Context, partitionID int64) error {
 	var sqlText__ string
@@ -235,116 +184,6 @@ func (q *generatedPartitionQueries) InsertPartition(ctx context.Context, key str
 	}
 
 	return result__, sql.ErrNoRows
-
-}
-
-func (q *generatedPartitionQueries) ListPartitions(ctx context.Context, sort PartitionSort, order Order, cursor optional.Optional[string], limit optional.Optional[int64]) (PagedRowSet[Partition, string], error) {
-	var sqlText__ string
-	vars__ := q.db.CreateVariablesScope()
-	var queryBuildErrs__ []error
-	collectErr__ := func(s string, err error) string {
-		if err != nil {
-			queryBuildErrs__ = append(queryBuildErrs__, err)
-		}
-		return s
-	}
-	_ = collectErr__
-
-	sqlText__ += "SELECT "
-	sqlText__ += "p.*, "
-	sqlText__ += collectErr__(sort.SQLText(&modelg.SQLTexterContext{Context: ctx, Vars: vars__, Mode: ""})) + " "
-	sqlText__ += "AS __cursor, "
-	sqlText__ += "lead(p.id) OVER (ORDER BY "
-	sqlText__ += collectErr__(sort.SQLText(&modelg.SQLTexterContext{Context: ctx, Vars: vars__, Mode: ""})) + " "
-	sqlText__ += collectErr__(order.SQLText(&modelg.SQLTexterContext{Context: ctx, Vars: vars__, Mode: ""})) + " "
-	sqlText__ += ") IS NULL AS __last "
-	sqlText__ += "FROM partitions p "
-	sqlText__ += "WHERE 1 = 1 "
-	if cursor.HasValue() {
-		sqlText__ += "AND "
-		sqlText__ += collectErr__(sort.SQLText(&modelg.SQLTexterContext{Context: ctx, Vars: vars__, Mode: ""})) + " "
-		sqlText__ += collectErr__(order.SQLText(&modelg.SQLTexterContext{Context: ctx, Vars: vars__, Mode: "compare"})) + " "
-		sqlText__ += vars__.CreatePlaceholder("cursor", converters.Valuer(cursor, func(src__ string) driver.Valuer {
-			return basicValuer{src: src__}
-		}))
-		sqlText__ += " "
-	}
-	sqlText__ += "ORDER BY "
-	sqlText__ += collectErr__(sort.SQLText(&modelg.SQLTexterContext{Context: ctx, Vars: vars__, Mode: ""})) + " "
-	sqlText__ += collectErr__(order.SQLText(&modelg.SQLTexterContext{Context: ctx, Vars: vars__, Mode: ""})) + " "
-	if limit.HasValue() {
-		sqlText__ += "LIMIT "
-		sqlText__ += vars__.CreatePlaceholder("limit", converters.Valuer(limit, func(src__ int64) driver.Valuer {
-			return basicValuer{src: src__}
-		}))
-		sqlText__ += " "
-	}
-	sqlText__ += "; "
-
-	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
-		return nil, buildErr
-	}
-
-	var allRows__ []*PagedRow[Partition, string]
-
-	rowItr__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
-
-	var targets__ []any
-	for row__, err__ := range rowItr__ {
-		if err__ != nil {
-			return nil, err__
-		}
-
-		cols__, err__ := row__.Columns()
-		if err__ != nil {
-			return nil, err__
-		}
-		if targets__ == nil {
-			targets__ = make([]any, len(cols__))
-		}
-
-		var result__ PagedRow[Partition, string]
-
-		for i__, colName__ := range cols__ {
-			switch colName__ {
-
-			case "id":
-				targets__[i__] = &result__.Row.ID
-
-			case "key":
-				targets__[i__] = &result__.Row.Key
-
-			case "row":
-				targets__[i__] = &result__.Row
-
-			case "__cursor":
-				targets__[i__] = &result__.Cursor
-
-			case "__last":
-				targets__[i__] = &result__.IsLast
-
-			default:
-				if !strings.HasPrefix(colName__, "$$") {
-					return nil, fmt.Errorf("unexpected column %s", colName__)
-				}
-				contextVarTarget__ := modelg.ContextVarsFromContext(ctx).GetScanTarget(colName__[2:])
-				if contextVarTarget__ == nil {
-					var dummy any
-					contextVarTarget__ = &dummy
-				}
-				targets__[i__] = contextVarTarget__
-			}
-		}
-
-		if err := row__.Scan(targets__...); err != nil {
-			return nil, err
-		}
-
-		allRows__ = append(allRows__, &result__)
-
-	}
-
-	return allRows__, nil
 
 }
 

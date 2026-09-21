@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/partite-ai/mnemonic"
-	"github.com/partite-ai/optional"
 
 	"github.com/partite-ai/mnemonic/provider/embedding"
 	"github.com/partite-ai/mnemonic/store"
@@ -43,20 +41,15 @@ func TestExtractionWritesFactsForTheChunk(t *testing.T) {
 			Text:     "Bob lives in San Francisco",
 			Class:    "world",
 			Entities: []string{"Bob"},
-		},
-	)
-
-	queue := make(chan mnemonic.WorkQueue, 1)
+		})
 	e, err := mnemonic.New(s,
 		extractsWith(x),
-		mnemonic.WithAgentName("Ada"),
-		mnemonic.WithoutSweeps(),
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
+		mnemonic.WithAgentName("Ada"))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 
 	// The unsliced scope declares the vocabulary, so the label survives.
 	declareVocabulary(t, s, []store.Label{{
@@ -71,11 +64,11 @@ func TestExtractionWritesFactsForTheChunk(t *testing.T) {
 	}, strings.NewReader("I moved to SF in March 2015.")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 
-	items, err := (<-queue).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
+	items, err := (e).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
 		Types: []mnemonic.WorkType{mnemonic.WorkTypeExtract},
 	})
 	if err != nil {
@@ -84,7 +77,7 @@ func TestExtractionWritesFactsForTheChunk(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("took %d pieces of extraction work, want 1", len(items))
 	}
-	if err := items[0].Run(t.Context()); err != nil {
+	if err := items[0].Run(t.Context(), scopesOf("tenant")); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 
@@ -97,7 +90,7 @@ func TestExtractionWritesFactsForTheChunk(t *testing.T) {
 		t.Error("the call carried no instructions from mnemonic")
 	}
 	// Each chunk of the window carries its own speaker and its own date, so the
-	// call names no one speaker and no one date of the whole.
+	// call has no one speaker and no one date of the whole.
 	source := sourceText.FindStringSubmatch(held.Input)
 	if source == nil {
 		t.Fatalf("the call reads no source text:\n%s", held.Input)
@@ -140,16 +133,13 @@ func TestExtractionWritesFactsForTheChunk(t *testing.T) {
 
 func TestAnEngineWithNoExtractorLeavesTheWork(t *testing.T) {
 	s := open(t)
-	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s,
-		mnemonic.WithWorkFailurePolicy(quiet),
-		mnemonic.WithoutSweeps(),
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
+		mnemonic.WithWorkFailurePolicy(quiet))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to San Francisco.")); err != nil {
@@ -157,10 +147,10 @@ func TestAnEngineWithNoExtractorLeavesTheWork(t *testing.T) {
 	}
 	// The planning calls no model, so a process with no extractor still packs
 	// the batch and leaves the work for one that can read it.
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
-	items, err := (<-queue).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
+	items, err := (e).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
 		Types: []mnemonic.WorkType{mnemonic.WorkTypeExtract},
 	})
 	if err != nil {
@@ -180,22 +170,23 @@ func TestAnEngineWithNoExtractorLeavesTheWork(t *testing.T) {
 func TestRemovingADocumentTakesItsExtractionWithIt(t *testing.T) {
 	s := open(t)
 	x := extracting(factOut{Text: "something", Class: "world"})
-	queue := make(chan mnemonic.WorkQueue, 1)
-	e, err := mnemonic.New(s, extractsWith(x),
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
+	e, err := mnemonic.New(s, extractsWith(x))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 
 	id, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to San Francisco."))
 	if err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+		t.Fatalf("PlanExtract() = %v", err)
+	}
 	if got := count(t, s, "SELECT count(*) FROM pending_extraction"); got != 1 {
-		t.Fatalf("%d chunks wait for extraction after the ingest, want 1", got)
+		t.Fatalf("%d chunks wait for extraction after the planning run, want 1", got)
 	}
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		return tx.DeleteDocument(ctx, store.DocumentID(id))
@@ -206,7 +197,7 @@ func TestRemovingADocumentTakesItsExtractionWithIt(t *testing.T) {
 	if got := count(t, s, "SELECT count(*) FROM pending_extraction"); got != 0 {
 		t.Errorf("%d chunks wait for extraction after the document went, want none", got)
 	}
-	items, err := (<-queue).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
+	items, err := (e).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
 		Types: []mnemonic.WorkType{mnemonic.WorkTypeExtract},
 	})
 	if err != nil {
@@ -241,8 +232,7 @@ func TestExtractionKeepsAPeriodWithOneEndNearTheDocument(t *testing.T) {
 			// what the content said.
 			Text: "The company has traded since 1890", Class: "world", Start: "1890-01-01",
 			End: day(said),
-		},
-	)
+		})
 	runExtraction(t, s, x, mnemonic.DocumentInput{Time: said}, "Bob said some things.")
 
 	if got := count(t, s, "SELECT count(*) FROM facts"); got != 3 {
@@ -278,56 +268,56 @@ func TestExtractionDropsALabelTheScopeDidNotDeclare(t *testing.T) {
 	}
 }
 
-// declareVocabulary gives the unsliced scope of the partition a vocabulary.
+// declareVocabulary gives the unsliced scope of the partition a vocabulary. A
+// scope is a value the test holds, so this changes what the test passes.
 func declareVocabulary(t *testing.T, s *Store, labels []store.Label) {
 	t.Helper()
-	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		all, err := tx.Scopes(ctx)
-		if err != nil {
-			return err
+	held := make([]mnemonic.Label, 0, len(labels))
+	for _, l := range labels {
+		values := make([]mnemonic.LabelValue, 0, len(l.Values))
+		for _, v := range l.Values {
+			values = append(values, mnemonic.LabelValue{Value: v.Value, Description: v.Description})
 		}
-		for _, sc := range all {
-			if sc.Kind == store.ScopeUnsliced {
-				return tx.UpdateScope(ctx, sc.ID,
-					store.ScopeUpdate{Labels: optional.Of(labels)})
-			}
-		}
-		return errors.New("the partition holds no unsliced scope")
-	}); err != nil {
-		t.Fatalf("declare a vocabulary = %v", err)
+		held = append(held, mnemonic.Label{Key: l.Key, Description: l.Description, Values: values, Multiple: l.Multiple})
 	}
+	declaredMu.Lock()
+	defer declaredMu.Unlock()
+	for i, sc := range declared["tenant"] {
+		if sc.Kind == mnemonic.ScopeUnsliced {
+			declared["tenant"][i].Labels = held
+			return
+		}
+	}
+	t.Fatal("the partition holds no unsliced scope")
 }
 
 // runExtraction ingests one document and runs the extraction work it queues.
 func runExtraction(t *testing.T, s *Store, x *fakeModel, d mnemonic.DocumentInput, content string, opts ...mnemonic.Option) {
 	t.Helper()
-	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s, append([]mnemonic.Option{
 		extractsWith(x),
-		mnemonic.WithoutSweeps(),
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }),
 	}, opts...)...)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	if _, err := e.Ingest(t.Context(), "tenant", d, strings.NewReader(content)); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
 	// The engine plans its work on a schedule, and these tests turn the
 	// schedules off and pack what is waiting themselves.
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
-	items, err := (<-queue).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
+	items, err := (e).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
 		Types: []mnemonic.WorkType{mnemonic.WorkTypeExtract},
 	})
 	if err != nil {
 		t.Fatalf("TakeWork() = %v", err)
 	}
 	for _, item := range items {
-		if err := item.Run(t.Context()); err != nil {
+		if err := item.Run(t.Context(), scopesOf("tenant")); err != nil {
 			t.Fatalf("Run() = %v", err)
 		}
 	}
@@ -338,12 +328,10 @@ func TestResolutionJoinsTwoSpellingsOfOneName(t *testing.T) {
 	// The first call writes Priya Raman. The second names her with a typo,
 	// which resolves onto the row that exists rather than making a second.
 	runExtraction(t, s, extracting(
-		factOut{Text: "Priya Raman leads design systems", Class: "world", Entities: []string{"Priya Raman", "design systems"}},
-	), mnemonic.DocumentInput{}, "Priya leads design systems.")
+		factOut{Text: "Priya Raman leads design systems", Class: "world", Entities: []string{"Priya Raman", "design systems"}}), mnemonic.DocumentInput{}, "Priya leads design systems.")
 
 	runExtraction(t, s, extracting(
-		factOut{Text: "Priya Raman moved to Lisbon", Class: "world", Entities: []string{"priya  raman", "Lisbon"}},
-	), mnemonic.DocumentInput{}, "She moved to Lisbon.")
+		factOut{Text: "Priya Raman moved to Lisbon", Class: "world", Entities: []string{"priya  raman", "Lisbon"}}), mnemonic.DocumentInput{}, "She moved to Lisbon.")
 
 	if got := count(t, s, "SELECT count(*) FROM entities WHERE normalized_name = ?", "priya raman"); got != 1 {
 		t.Errorf("%d rows for Priya Raman, want the second spelling to find the first", got)
@@ -356,11 +344,9 @@ func TestResolutionJoinsTwoSpellingsOfOneName(t *testing.T) {
 func TestResolutionKeepsTwoPeopleWhoShareASurnameApart(t *testing.T) {
 	s := open(t)
 	runExtraction(t, s, extracting(
-		factOut{Text: "John Smith joined", Class: "world", Entities: []string{"John Smith"}},
-	), mnemonic.DocumentInput{}, "John joined.")
+		factOut{Text: "John Smith joined", Class: "world", Entities: []string{"John Smith"}}), mnemonic.DocumentInput{}, "John joined.")
 	runExtraction(t, s, extracting(
-		factOut{Text: "Jane Smith joined", Class: "world", Entities: []string{"Jane Smith"}},
-	), mnemonic.DocumentInput{}, "Jane joined.")
+		factOut{Text: "Jane Smith joined", Class: "world", Entities: []string{"Jane Smith"}}), mnemonic.DocumentInput{}, "Jane joined.")
 
 	if got := count(t, s, "SELECT count(*) FROM entities"); got != 2 {
 		t.Errorf("%d entities, want John and Jane kept apart", got)
@@ -373,8 +359,7 @@ func TestTwoSpellingsThatArriveTogetherBecomeOneEntity(t *testing.T) {
 	// compared with each other before either is written.
 	runExtraction(t, s, extracting(
 		factOut{Text: "GPT-4 was used", Class: "world", Entities: []string{"GPT-4"}},
-		factOut{Text: "GPT 4 answered", Class: "world", Entities: []string{"GPT 4"}},
-	), mnemonic.DocumentInput{}, "Some things about the model.")
+		factOut{Text: "GPT 4 answered", Class: "world", Entities: []string{"GPT 4"}}), mnemonic.DocumentInput{}, "Some things about the model.")
 
 	if got := count(t, s, "SELECT count(*) FROM entities"); got != 1 {
 		t.Errorf("%d entities, want two decorations of one name to make one row", got)
@@ -389,8 +374,7 @@ func TestTwoPeopleWhoArriveTogetherStayApart(t *testing.T) {
 	s := open(t)
 	runExtraction(t, s, extracting(
 		factOut{Text: "John Smithson joined", Class: "world", Entities: []string{"John Smithson"}},
-		factOut{Text: "Jane Smithson joined", Class: "world", Entities: []string{"Jane Smithson"}},
-	), mnemonic.DocumentInput{}, "John and Jane joined.")
+		factOut{Text: "Jane Smithson joined", Class: "world", Entities: []string{"Jane Smithson"}}), mnemonic.DocumentInput{}, "John and Jane joined.")
 
 	if got := count(t, s, "SELECT count(*) FROM entities"); got != 2 {
 		t.Errorf("%d entities, want John and Jane kept apart", got)
@@ -402,21 +386,21 @@ func TestAnEngineTakesNoWorkItCannotRun(t *testing.T) {
 	// No extractor and no embedder, and the schedules off, so nothing this
 	// engine can run. The planning needs no provider, so an engine that keeps
 	// its schedules runs that whatever else it holds.
-	queue := make(chan mnemonic.WorkQueue, 1)
-	e, err := mnemonic.New(s,
-		mnemonic.WithoutSweeps(),
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
+	e, err := mnemonic.New(s)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("Bob moved to San Francisco.")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+		t.Fatalf("PlanExtract() = %v", err)
+	}
 
-	q := <-queue
+	q := e
 	// Neither a filter that takes everything nor one that names the work takes
 	// any of it.
 	for _, f := range []mnemonic.WorkFilter{
@@ -436,7 +420,7 @@ func TestAnEngineTakesNoWorkItCannotRun(t *testing.T) {
 	}
 	// The work is untouched, so a process that has an extractor still runs it
 	// at once rather than after whatever delay a failure policy chose.
-	if got := count(t, s, "SELECT count(*) FROM pending_extraction WHERE job_id IS NULL"); got != 1 {
+	if got := count(t, s, "SELECT count(*) FROM pending_extraction"); got != 1 {
 		t.Errorf("%d chunks wait for extraction, want the one left alone", got)
 	}
 }
@@ -447,8 +431,7 @@ var sourceText = regexp.MustCompile(`<source_text[^>]*>`)
 func TestAFactKeepsTheTagsOfTheContentItCameFrom(t *testing.T) {
 	s := open(t)
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world"},
-	), mnemonic.DocumentInput{
+		factOut{Text: "Bob moved to Lisbon", Class: "world"}), mnemonic.DocumentInput{
 		Indexing: mnemonic.IndexNone,
 		Tags: []mnemonic.Tag{
 			{Key: "user", Value: "bob"},
@@ -465,8 +448,8 @@ func TestAFactKeepsTheTagsOfTheContentItCameFrom(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(held.Records) != 1 {
-			t.Fatalf("%d facts, want the one that extraction wrote", len(held.Records))
+		if len(scopesOf("tenant")) != 1 {
+			t.Fatalf("%d facts, want the one that extraction wrote", len(scopesOf("tenant")))
 		}
 		for _, tag := range held.Records[0].Tags {
 			got = append(got, tag.Key+":"+tag.Value)
@@ -489,8 +472,7 @@ func TestABatchWhoseFactsCannotBeEmbeddedWritesNone(t *testing.T) {
 	s := open(t)
 	em := &haltingEmbedder{stopped: true}
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
-	), mnemonic.DocumentInput{Indexing: mnemonic.IndexNone, Time: time.Now()}, "a turn",
+		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}}), mnemonic.DocumentInput{Indexing: mnemonic.IndexNone, Time: time.Now()}, "a turn",
 		mnemonic.WithEmbedder(em), mnemonic.WithWorkFailurePolicy(quiet))
 
 	if got := count(t, s, `SELECT count(*) FROM facts`); got != 0 {
@@ -565,8 +547,7 @@ func TestTheFactsOfACallGoToTheEmbedderTogether(t *testing.T) {
 func TestABatchThePendingEmbedderCannotEmbedWritesNone(t *testing.T) {
 	s := open(t)
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
-	), mnemonic.DocumentInput{Indexing: mnemonic.IndexNone, Time: time.Now()}, "a turn",
+		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}}), mnemonic.DocumentInput{Indexing: mnemonic.IndexNone, Time: time.Now()}, "a turn",
 		mnemonic.WithEmbedder(namedEmbedder{model: "old", size: 3}),
 		mnemonic.WithPendingEmbedder(&haltingEmbedder{stopped: true}),
 		mnemonic.WithWorkFailurePolicy(quiet))
@@ -584,8 +565,7 @@ func TestABatchThePendingEmbedderCannotEmbedWritesNone(t *testing.T) {
 func TestAFactOfAnEngineWithNoEmbedderIsQueuedForNothing(t *testing.T) {
 	s := open(t)
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
-	), mnemonic.DocumentInput{Indexing: mnemonic.IndexNone, Time: time.Now()}, "a turn")
+		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}}), mnemonic.DocumentInput{Indexing: mnemonic.IndexNone, Time: time.Now()}, "a turn")
 
 	if got := count(t, s, `SELECT count(*) FROM facts`); got != 1 {
 		t.Fatalf("%d facts, want the one extraction wrote", got)

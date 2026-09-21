@@ -160,7 +160,7 @@ func TestTheTextArmNarrowsByClassAndTag(t *testing.T) {
 	tagged := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
 		return tx.SearchText(ctx, store.RecallFilter{
 			Types: []store.RecordType{store.RecordFact},
-			Tags:  []store.Tag{{Key: "team", Value: "eng"}},
+			Tags:  []store.TagMatch{store.MatchTag("team", "eng")},
 		}, "Bob Kubernetes Lisbon", nil, 10)
 	})
 	if !holds(tagged, ids["upgraded"]) || holds(tagged, ids["moved"]) {
@@ -274,7 +274,7 @@ func place(in []store.RecordRef, id store.FactID) int {
 }
 
 // An entity that names more facts than the fanout says nothing about which of
-// them answers a query, so it is no seed at all and reaches none of them.
+// them answers a query, so it is not a seed and reaches none of them.
 // An entity that nearly every fact names says little about which of them
 // answers a query, and a rare one says a great deal. The graph weighs each
 // shared entity by how many facts name it, so the fact that shares the rare

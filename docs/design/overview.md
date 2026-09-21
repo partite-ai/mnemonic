@@ -26,11 +26,12 @@ not have to work out which half of it runs today.
 
 ## Language
 
-All documentation in this project uses Simplified Technical English, as defined
-by ASD-STE100. Sentences are short. The voice is active. The tenses are simple.
-One word has one meaning.
+Write plainly: short sentences, active voice, simple tenses, and the simplest
+words that carry the meaning exactly. Use a technical term where one is needed,
+and do not dress up a simple idea in a complicated one. One word keeps one
+meaning throughout.
 
-The project adds these technical names to the dictionary:
+These are the technical names the project uses, and what each one means:
 
 - **agent** — a program that calls an LLM in a loop and keeps memory between
   turns.
@@ -38,8 +39,6 @@ The project adds these technical names to the dictionary:
   conclusion before a change, with no foreign key of its own.
 - **arm** — one of the two searches that a recall runs to find candidate
   records.
-- **backfill position** — the document identity up to which a backfill of a
-  scope has queued its content.
 - **boost** — a multiplier that a recall applies to a score, from something that
   no search read.
 - **chunk** — one part of the text of a document.
@@ -85,15 +84,14 @@ The project adds these technical names to the dictionary:
   the values that the scope declares.
 - **indexing** — the rule that says whether the chunks of a document go in the
   lexical index and take an embedding.
-- **ingest watermark** — the highest document identity in a partition when a
-  scope was written, or when a clear returned that scope to its start.
 - **job** — one unit of work in the queue.
 - **job type** — the virtual queue that a job belongs to.
 - **layer** — one of the two parts of mnemonic that call a model: extraction
   and consolidation. A scope controls both and configures each one.
 - **LLM** — a large language model.
-- **match prefix** — the text that an unsliced scope compares with the start of
-  a tag, where a tag is read as its key, a colon, and its value.
+- **match** — the tag key that selects the content of a scope. A document falls
+  in the scope when it holds a tag with that key. A sliced scope states one, and
+  an unsliced scope that states none selects every document of the partition.
 - **model id** — the name that an application knows a model by, which a scope
   holds and a model provider reads.
 - **model provider** — the extension point that returns the model for one call,
@@ -124,12 +122,11 @@ The project adds these technical names to the dictionary:
 - **topic** — the one thing that an observation is about.
 - **trigram** — one three-character window of a name, taken after mnemonic pads
   each word of that name.
-- **unsliced scope** — a scope that selects a document by a match prefix, and
+- **unsliced scope** — a scope that selects a document by its match, and
   applies one fixed tag to what it produces.
 - **usage type** — what a model call is for, which names the layer that makes
   it. A model provider reads it to choose a model.
 - **wave** — the batches of one consolidation group that run at one time.
-- **worker pool** — the extension point that runs the work that mnemonic submits.
 - **working memory** — the view of one conversation through the chunks of its
   documents.
 - **world** — the class of a fact about anything but the agent.
@@ -153,8 +150,8 @@ The project adds these technical verbs:
 - **index** — to add a record to an index.
 - **pack** — to turn the chunks that wait for extraction into batches.
 - **run** — the record of what one piece of work did and what it cost.
-- **schedule** — the record that says when one kind of periodic work runs next.
-- **tick** — one of the fixed points of a schedule.
+- **plan** — to read what is waiting in a partition and write the jobs that
+  read it.
 - **merge** — to mark one record as replaced by another that says what it says.
 - **normalize** — to put a name in the form that comparison uses.
 - **rebuild** — to write the text of a dirty observation again, from the facts
@@ -165,7 +162,7 @@ The project adds these technical verbs:
 - **clean up** — to remove every embedding whose format is not one of the ones
   an application keeps.
 - **remove** — to delete a record and cascade to what came from it.
-- **reprocess** — to clear a scope and then backfill it.
+- **reprocess** — to clear a scope and then backfill it, which is two calls.
 - **resolve** — to turn the name of an entity into an entity id.
 - **slice** — to divide the content of a scope by the values of its tag key.
 - **split** — to take one observation apart into an observation for each topic
@@ -242,9 +239,10 @@ Recall returns records for a query. It writes no answer to the query.
 
 ### Mnemonic is a library
 
-The application owns its agent loop, its lifecycle and its schedule. Mnemonic
-supplies types and functions that the application calls, at the time the
-application chooses. The principle of the same name gives the reason.
+The application owns its agent loop, its lifecycle, its configuration and its
+schedule. Mnemonic supplies types and functions that the application calls, at
+the time the application chooses. The principle of the same name gives the
+reason.
 
 ### Non-goals
 
@@ -274,14 +272,26 @@ wrong, or the principle is wrong. Change one or the other.
 
 ### Mnemonic is a library
 
-The application owns its agent loop, its lifecycle, and its schedule. Mnemonic
-supplies types and functions that the application calls, at the time the
-application chooses.
+The application owns its agent loop, its lifecycle, its configuration and its
+schedule. Mnemonic supplies types and functions that the application calls, at
+the time the application chooses.
 
 A library composes with the code that is already there. A framework asks that
 code to move into a structure that the framework controls. Mnemonic takes the
 first position, because an agent loop is the part of an application that the
 author most wants to keep control of.
+
+The configuration of memory follows from this. A partition is a key the
+application chose, a scope is a value it passes to each call, and mnemonic
+stores neither. An application that keeps this configuration of its own would
+otherwise keep it twice and reconcile the two, and every difference between them
+is a defect.
+
+Mnemonic runs no work of its own for the same reason. It plans work when the
+application asks, and the application takes that work off the queue and runs it,
+on its own schedule and with its own bound on how much runs at a time. An
+application that never drains the queue ingests content that nothing distills,
+and its recall falls back to a search over words.
 
 ### The core holds no state
 
@@ -299,9 +309,8 @@ database to test.
 
 ### Each resource outside the process is an extension point
 
-Storage, index, embeddings, LLM access, and the worker pool all sit behind
-interfaces. The core depends on the interfaces. The core depends on no
-implementation of them.
+Storage, index, embeddings and LLM access all sit behind interfaces. The core
+depends on the interfaces. The core depends on no implementation of them.
 
 An application supplies one model provider, and the provider chooses the model
 for each call. Mnemonic states the partition, the usage type and the model id

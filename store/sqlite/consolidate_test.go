@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/partite-ai/mnemonic"
+	"github.com/partite-ai/mnemonic/page"
 	"github.com/partite-ai/mnemonic/provider"
 	"github.com/partite-ai/mnemonic/provider/embedding"
 	"github.com/partite-ai/mnemonic/store"
@@ -174,7 +175,7 @@ func TestConsolidationWritesObservationsAndMarksTheFacts(t *testing.T) {
 	c := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(c))
 
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -188,7 +189,7 @@ func TestConsolidationWritesObservationsAndMarksTheFacts(t *testing.T) {
 	// The facts are out of the pending set, so a second pass reads nothing and
 	// makes no call.
 	calls := len(c.saw)
-	again, err := e.Consolidate(t.Context(), "tenant")
+	again, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -207,7 +208,7 @@ func TestConsolidationShowsTheObservationsThatTheFactsRecall(t *testing.T) {
 	})
 	first := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(first))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 	// The pool of this engine would claim the pass that the engine below
@@ -217,8 +218,7 @@ func TestConsolidationShowsTheObservationsThatTheFactsRecall(t *testing.T) {
 	// A second fact about Lisbon arrives. Its recall returns the observation
 	// that the first pass wrote, and the call updates it.
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon in March 2025", Class: "world", Entities: []string{"Bob", "Lisbon"}},
-	), mnemonic.DocumentInput{Time: time.Now()}, "another turn")
+		factOut{Text: "Bob moved to Lisbon in March 2025", Class: "world", Entities: []string{"Bob", "Lisbon"}}), mnemonic.DocumentInput{Time: time.Now()}, "another turn")
 
 	second := &fakeModel{answer: func(a *ask) (any, error) {
 		if len(a.Observations()) == 0 {
@@ -228,7 +228,7 @@ func TestConsolidationShowsTheObservationsThatTheFactsRecall(t *testing.T) {
 			"Bob moved to Lisbon in March 2025.", []string{a.Facts()[0]})}, nil
 	}}
 	e2 := consolidating(t, s, consolidatesWith(second))
-	got, err := e2.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e2, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -256,12 +256,11 @@ func TestACreateThatRepeatsAnObservationIsDropped(t *testing.T) {
 		{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
 	})
 	e := consolidating(t, s, consolidatesWith(&fakeModel{answer: createEach}))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
-	), mnemonic.DocumentInput{Time: time.Now()}, "another turn")
+		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}}), mnemonic.DocumentInput{Time: time.Now()}, "another turn")
 
 	// The call writes the text of an observation it was shown, word for word.
 	c := &fakeModel{answer: func(a *ask) (any, error) {
@@ -272,7 +271,7 @@ func TestACreateThatRepeatsAnObservationIsDropped(t *testing.T) {
 			observationText(a.Input, a.Observations()[0]), []string{a.Facts()[0]})}, nil
 	}}
 	e2 := consolidating(t, s, consolidatesWith(c))
-	got, err := e2.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e2, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -308,7 +307,7 @@ func TestARefusedBatchLeavesThePendingSetWhole(t *testing.T) {
 	c := &fakeModel{answer: refusing("will not read")}
 	e := consolidating(t, s, consolidatesWith(c))
 
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -327,7 +326,7 @@ func TestARefusedBatchLeavesThePendingSetWhole(t *testing.T) {
 
 	// Nothing is pending, so a second pass makes no call at all.
 	calls := len(c.saw)
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 	if len(c.saw) != calls {
@@ -344,7 +343,7 @@ func TestARefusedBatchLeavesThePendingSetWhole(t *testing.T) {
 	if n != 4 {
 		t.Errorf("RetryRefusedFacts() = %d, want the four refused facts", n)
 	}
-	again, err := e.Consolidate(t.Context(), "tenant")
+	again, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -353,11 +352,28 @@ func TestARefusedBatchLeavesThePendingSetWhole(t *testing.T) {
 	}
 }
 
-func TestConsolidationNeedsAConsolidator(t *testing.T) {
+// An engine with no consolidation model plans the passes and runs none of them:
+// planning calls no model, and an engine takes only the work it can run. The
+// passes wait in the queue for a process that holds one.
+func TestAnEngineWithNoConsolidatorRunsNoPass(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != mnemonic.ErrNoConsolidator {
-		t.Errorf("Consolidate() = %v, want ErrNoConsolidator", err)
+	consolidated(t, s, "Bob moved to Lisbon")
+
+	if err := e.PlanConsolidate(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+		t.Fatalf("PlanConsolidate() = %v", err)
+	}
+	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'consolidate'`); got == 0 {
+		t.Fatal("no pass was queued, want the pass of the group that holds work")
+	}
+	items, err := e.TakeWork(t.Context(), 10, mnemonic.WorkFilter{})
+	if err != nil {
+		t.Fatalf("TakeWork() = %v", err)
+	}
+	for _, item := range items {
+		if item.Type == mnemonic.WorkTypeConsolidate {
+			t.Error("an engine with no consolidation model took a pass")
+		}
 	}
 }
 
@@ -373,7 +389,7 @@ func fourFacts(t *testing.T, opts ...mnemonic.Option) []*ask {
 	})
 	c := &fakeModel{answer: createEach}
 	e := consolidating(t, s, append(opts, consolidatesWith(c))...)
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -390,7 +406,7 @@ func TestTheBudgetDecidesHowManyFactsABatchReads(t *testing.T) {
 		t.Errorf("a budget that holds them all made %d calls, want one over four facts", len(whole))
 	}
 
-	// A budget of one token holds no second fact, so each fact takes a batch of
+	// A budget of one token has no second fact, so each fact takes a batch of
 	// its own and every fact still reaches a call.
 	each := fourFacts(t, mnemonic.WithConsolidationBudget(1))
 	if len(each) != 4 {
@@ -430,7 +446,7 @@ func TestAnObservationTwoFactsRecallIsReadOneTime(t *testing.T) {
 	})
 	first := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(first))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 	// The pool of this engine would claim the pass that the engine below
@@ -440,12 +456,11 @@ func TestAnObservationTwoFactsRecallIsReadOneTime(t *testing.T) {
 	// Two more facts about Lisbon, whose recalls both return that observation.
 	runExtraction(t, s, extracting(
 		factOut{Text: "Bob moved to Lisbon in March 2025", Class: "world", Entities: []string{"Bob", "Lisbon"}},
-		factOut{Text: "Bob lives in Lisbon with his sister", Class: "world", Entities: []string{"Bob", "Lisbon"}},
-	), mnemonic.DocumentInput{Time: time.Now()}, "another turn")
+		factOut{Text: "Bob lives in Lisbon with his sister", Class: "world", Entities: []string{"Bob", "Lisbon"}}), mnemonic.DocumentInput{Time: time.Now()}, "another turn")
 
 	second := &fakeModel{}
 	e2 := consolidating(t, s, consolidatesWith(second))
-	if _, err := e2.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e2, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 	if len(second.saw) != 1 {
@@ -479,7 +494,7 @@ func TestAFactTheAnswerPassedOverIsReadAgain(t *testing.T) {
 			factText(a.Input, a.Facts()[0])+".", []string{a.Facts()[0]})}, nil
 	}}
 	e := consolidating(t, s, consolidatesWith(first))
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -510,7 +525,7 @@ func TestAPageThatPlacesNothingEndsThePass(t *testing.T) {
 	})
 	c := &fakeModel{}
 	e := consolidating(t, s, consolidatesWith(c))
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -537,7 +552,7 @@ func TestARebuildWritesAnObservationAgainFromTheFactsThatRemain(t *testing.T) {
 			"Bob lives in Lisbon and works at Figma.", keys)}, nil
 	}}
 	e := consolidating(t, s, consolidatesWith(c))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 
@@ -597,7 +612,7 @@ func TestARebuildThatWritesSeveralObservationsSplitsTheOne(t *testing.T) {
 			"Bob lives in Lisbon, works at Figma and plays the cello.", keys)}, nil
 	}}
 	e := consolidating(t, s, consolidatesWith(c))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 
@@ -658,7 +673,7 @@ func TestAnObservationThatLostItsLastFactIsArchived(t *testing.T) {
 	})
 	c := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(c))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 
@@ -728,12 +743,11 @@ func TestANearDuplicateGoesToASecondCallAndIsFoldedIn(t *testing.T) {
 	s := open(t, WithCommonTerms(1))
 	em := mnemonic.WithEmbedder(sameEmbedder{})
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
-	), mnemonic.DocumentInput{Time: time.Now()}, "a turn", em)
+		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}}), mnemonic.DocumentInput{Time: time.Now()}, "a turn", em)
 
 	c := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(c), em)
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 
@@ -742,8 +756,7 @@ func TestANearDuplicateGoesToASecondCallAndIsFoldedIn(t *testing.T) {
 	// check at the end of the wave decides between them before either is
 	// written.
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob now lives in Lisbon", Class: "world", Entities: []string{"Bob"}},
-	), mnemonic.DocumentInput{Time: time.Now()}, "another turn", em)
+		factOut{Text: "Bob now lives in Lisbon", Class: "world", Entities: []string{"Bob"}}), mnemonic.DocumentInput{Time: time.Now()}, "another turn", em)
 
 	c.answer = func(a *ask) (any, error) {
 		return actionsOut{Dispositions: opens("CREATED-1", "",
@@ -758,7 +771,7 @@ func TestANearDuplicateGoesToASecondCallAndIsFoldedIn(t *testing.T) {
 	// The extraction above opened a claimant of its own, so the pass runs on
 	// an engine that is the newest one and can claim the work it queues.
 	e = consolidating(t, s, consolidatesWith(c), em)
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -784,7 +797,7 @@ func TestTheGroupsOfOnePageRunTogether(t *testing.T) {
 	c := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(c))
 
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -810,19 +823,17 @@ func TestAnUpdateWidensThePeriodOfItsObservation(t *testing.T) {
 	s := open(t, WithCommonTerms(1))
 	runExtraction(t, s, extracting(
 		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"},
-			Start: day(moved)},
-	), mnemonic.DocumentInput{Time: moved}, "a turn")
+			Start: day(moved)}), mnemonic.DocumentInput{Time: moved}, "a turn")
 
 	c := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(c))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 
 	runExtraction(t, s, extracting(
 		factOut{Text: "Bob left Lisbon", Class: "world", Entities: []string{"Bob"},
-			Start: day(left), End: day(left)},
-	), mnemonic.DocumentInput{Time: left}, "another turn")
+			Start: day(left), End: day(left)}), mnemonic.DocumentInput{Time: left}, "another turn")
 
 	c.answer = func(a *ask) (any, error) {
 		if len(a.Observations()) == 0 {
@@ -836,7 +847,7 @@ func TestAnUpdateWidensThePeriodOfItsObservation(t *testing.T) {
 	// The extraction above opened a claimant of its own, so the pass runs on
 	// an engine that is the newest one and can claim the work it queues.
 	e = consolidating(t, s, consolidatesWith(c))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 
@@ -874,7 +885,7 @@ func TestAPassWritesAgainWhatLostAFactBeforeItPlacesNewOnes(t *testing.T) {
 			"Bob lives in Lisbon and works at Figma.", keys)}, nil
 	}}
 	e := consolidating(t, s, consolidatesWith(c))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 
@@ -895,11 +906,10 @@ func TestAPassWritesAgainWhatLostAFactBeforeItPlacesNewOnes(t *testing.T) {
 		t.Fatalf("DeleteFacts() = %v", err)
 	}
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Porto in June", Class: "world", Entities: []string{"Bob"}},
-	), mnemonic.DocumentInput{Time: time.Now()}, "another turn")
+		factOut{Text: "Bob moved to Porto in June", Class: "world", Entities: []string{"Bob"}}), mnemonic.DocumentInput{Time: time.Now()}, "another turn")
 
 	// The pass writes the observation again first, from the fact that remains,
-	// and the wave that places the new fact then reads text that holds no
+	// and the wave that places the new fact then reads text that has no
 	// claim of the fact that went.
 	c.answer = func(a *ask) (any, error) {
 		if len(a.Observations()) > 0 {
@@ -913,7 +923,7 @@ func TestAPassWritesAgainWhatLostAFactBeforeItPlacesNewOnes(t *testing.T) {
 	// The extraction above opened a claimant of its own, so the pass runs on
 	// an engine that is the newest one and can claim the work it queues.
 	e = consolidating(t, s, consolidatesWith(c))
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -926,7 +936,7 @@ func TestAPassWritesAgainWhatLostAFactBeforeItPlacesNewOnes(t *testing.T) {
 	if texts := observations(t, s); len(texts) != 1 || strings.Contains(texts[0], "Figma") {
 		t.Errorf("the store holds %v, want no claim of the fact that was removed", texts)
 	}
-	if dirty := dirtyCount(t, s, 1); dirty != 0 {
+	if dirty := dirtyCount(t, s, "1"); dirty != 0 {
 		t.Errorf("%d observations are dirty after the pass, want none", dirty)
 	}
 }
@@ -948,7 +958,7 @@ func TestAPassReportsWhatItWrote(t *testing.T) {
 
 	c := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(c))
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -988,12 +998,12 @@ func TestTheEventsOfAnObservationReadBackOldestFirst(t *testing.T) {
 		facts, err = putFacts(ctx, tx, chunk, pass.Scope, []store.FactInput{
 			{Text: "Bob moved to Lisbon", Class: store.ClassWorld, Tokens: 4,
 				Origin: store.OriginStated, ObservedAt: newer,
-				Period: store.TimeRange{Start: older}, Tags: []store.Tag{allTag}},
+				Period: store.TimeRange{Start: older}, Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}}},
 			{Text: "Bob moved to Porto", Class: store.ClassWorld, Tokens: 4,
 				Origin: store.OriginStated, ObservedAt: older,
-				Period: store.TimeRange{Start: newer}, Tags: []store.Tag{allTag}},
+				Period: store.TimeRange{Start: newer}, Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}}},
 			{Text: "Bob speaks Portuguese", Class: store.ClassWorld, Tokens: 4,
-				Origin: store.OriginStated, ObservedAt: older, Tags: []store.Tag{allTag}},
+				Origin: store.OriginStated, ObservedAt: older, Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}}},
 		})
 		return err
 	}); err != nil {
@@ -1067,12 +1077,12 @@ func TestARecallThatAsksForEventsPaysForThem(t *testing.T) {
 			{Text: "Bob moved to Lisbon in March 2025", Class: store.ClassWorld,
 				Origin: store.OriginStated, Tokens: 7, ObservedAt: time.Now(),
 				Period: store.TimeRange{Start: time.Date(2025, 3, 1, 0, 0, 0, 0, time.UTC)},
-				Tags:   []store.Tag{allTag}},
+				Tags:   []store.Tag{{Key: allTag.Key, Value: allTag.Value}}},
 			// A recall leaves out an observation under a single fact, and this
 			// one holds at no particular time, so no timeline states it.
 			{Text: "Bob likes Lisbon", Class: store.ClassWorld,
 				Origin: store.OriginStated, Tokens: 3, ObservedAt: time.Now(),
-				Tags: []store.Tag{allTag}},
+				Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}}},
 		})
 		return err
 	}); err != nil {
@@ -1150,7 +1160,7 @@ func TestAnObservationBornOverItsBudgetIsAskedAtOnce(t *testing.T) {
 			keys)}, nil
 	}}
 	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 	if len(c.splits()) != 1 {
@@ -1179,7 +1189,7 @@ func TestGrowingAnObservationPastTheBudgetAsksWhetherItSplits(t *testing.T) {
 			[]string{a.Facts()[0]})}, nil
 	}}
 	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1227,7 +1237,7 @@ func TestASplitCallTakesAnObservationApart(t *testing.T) {
 		}, nil
 	}
 	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1270,10 +1280,10 @@ func TestABatchReadsTheVectorsTheFactsAlreadyHold(t *testing.T) {
 		var err error
 		ids, err = putFacts(ctx, tx, chunk, pass.Scope, []store.FactInput{
 			{Text: "Bob moved to Lisbon", Class: store.ClassWorld, Origin: store.OriginStated,
-				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4,
+				ObservedAt: time.Now(), Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}}, Tokens: 4,
 				Embeddings: []store.Embedding{{Format: format, Vector: []float32{1, 0, 0}}}},
 			{Text: "Bob works at Figma", Class: store.ClassWorld, Origin: store.OriginStated,
-				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4},
+				ObservedAt: time.Now(), Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}}, Tokens: 4},
 		})
 		return err
 	}); err != nil {
@@ -1320,7 +1330,7 @@ func TestEmbeddingsReturnsTheFormatAskedFor(t *testing.T) {
 		var err error
 		ids, err = putFacts(ctx, tx, chunk, pass.Scope, []store.FactInput{
 			{Text: "Bob moved to Lisbon", Class: store.ClassWorld, Origin: store.OriginStated,
-				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4,
+				ObservedAt: time.Now(), Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}}, Tokens: 4,
 				Embeddings: held},
 		})
 		return err
@@ -1368,7 +1378,7 @@ func TestEmbeddingsReturnsTheFormatAskedFor(t *testing.T) {
 func rebuilt(t *testing.T, s *Store, c *fakeModel) int {
 	t.Helper()
 	e := consolidating(t, s, consolidatesWith(c))
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1380,14 +1390,13 @@ func rebuilt(t *testing.T, s *Store, c *fakeModel) int {
 func consolidating(t *testing.T, s *Store, opts ...mnemonic.Option) *mnemonic.Engine {
 	t.Helper()
 	e, err := mnemonic.New(s, append([]mnemonic.Option{
-		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkFailurePolicy(quiet),
 	}, opts...)...)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	return e
 }
 
@@ -1412,7 +1421,7 @@ func TestASplitTheModelRefusesLeavesTheObservationAsItIs(t *testing.T) {
 		},
 	}
 	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1473,7 +1482,7 @@ func TestTheSplitCallsOfAPassKeepToTheWidthOfAWave(t *testing.T) {
 		},
 	}
 	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 	if n := len(c.splits()); n < 2 {
@@ -1490,18 +1499,16 @@ func TestAComparisonTheModelRefusesLeavesTwoObservations(t *testing.T) {
 	s := open(t, WithCommonTerms(1))
 	em := mnemonic.WithEmbedder(sameEmbedder{})
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
-	), mnemonic.DocumentInput{Time: time.Now()}, "a turn", em)
+		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}}), mnemonic.DocumentInput{Time: time.Now()}, "a turn", em)
 
 	c := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(c), em)
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob now lives in Lisbon", Class: "world", Entities: []string{"Bob"}},
-	), mnemonic.DocumentInput{Time: time.Now()}, "another turn", em)
+		factOut{Text: "Bob now lives in Lisbon", Class: "world", Entities: []string{"Bob"}}), mnemonic.DocumentInput{Time: time.Now()}, "another turn", em)
 
 	c.answer = func(a *ask) (any, error) {
 		return actionsOut{Dispositions: opens("CREATED-1", "",
@@ -1511,7 +1518,7 @@ func TestAComparisonTheModelRefusesLeavesTwoObservations(t *testing.T) {
 		return nil, &provider.Refusal{Reason: "the content was refused"}
 	}
 	e = consolidating(t, s, consolidatesWith(c), em)
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1561,7 +1568,7 @@ func TestAPassThatCannotEmbedAnObservationWritesNothing(t *testing.T) {
 	first := &fakeModel{answer: createEach}
 	e := consolidating(t, s, consolidatesWith(first),
 		mnemonic.WithEmbedder(em))
-	if _, err := e.Consolidate(t.Context(), "tenant"); err != nil {
+	if _, err := runPasses(t, e, "tenant"); err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
 	if got := count(t, s,
@@ -1570,8 +1577,7 @@ func TestAPassThatCannotEmbedAnObservationWritesNothing(t *testing.T) {
 	}
 
 	runExtraction(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon in March 2025", Class: "world", Entities: []string{"Bob", "Lisbon"}},
-	), mnemonic.DocumentInput{Time: time.Now()}, "another turn",
+		factOut{Text: "Bob moved to Lisbon in March 2025", Class: "world", Entities: []string{"Bob", "Lisbon"}}), mnemonic.DocumentInput{Time: time.Now()}, "another turn",
 		mnemonic.WithEmbedder(em))
 
 	// The embedder is down for the pass that writes the observation again.
@@ -1585,8 +1591,8 @@ func TestAPassThatCannotEmbedAnObservationWritesNothing(t *testing.T) {
 	}}
 	e2 := consolidating(t, s, consolidatesWith(second),
 		mnemonic.WithEmbedder(em))
-	if _, err := e2.Consolidate(t.Context(), "tenant"); !errors.Is(err, mnemonic.ErrPassFailed) {
-		t.Fatalf("Consolidate() = %v, want ErrPassFailed", err)
+	if _, err := runPasses(t, e2, "tenant"); !errors.Is(err, errPassStopped) {
+		t.Fatalf("Consolidate() = %v, want a pass that stopped", err)
 	}
 
 	if got := count(t, s, `SELECT count(*) FROM observations WHERE text = 'Bob moved to Lisbon in March 2025.'`); got != 0 {
@@ -1650,7 +1656,7 @@ func TestASplitReturnsTheFactsItsPartsDidNotTake(t *testing.T) {
 		}, nil
 	}
 	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithSplitBudget(5))
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1668,66 +1674,6 @@ func TestASplitReturnsTheFactsItsPartsDidNotTake(t *testing.T) {
 		  AND f.consolidated_at IS NOT NULL AND f.refused_reason IS NULL`)
 	if orphans != 0 {
 		t.Errorf("%d facts are under no observation and out of the pending set, want none", orphans)
-	}
-}
-
-// A consolidation job reads the facts that were pending when it started. A call
-// that arrives while a claimant holds that job queues nothing for the group and
-// waits for the pass that is running, so the work is not queued twice and the
-// call does not fail.
-func TestConsolidateWaitsForThePassThatAlreadyHoldsTheGroup(t *testing.T) {
-	s := withFacts(t, []factOut{
-		{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
-	})
-	release := make(chan struct{})
-	entered := make(chan struct{})
-	var once sync.Once
-	var calls atomic.Int64
-	c := &fakeModel{answer: func(a *ask) (any, error) {
-		calls.Add(1)
-		once.Do(func() { close(entered) })
-		select {
-		case <-release:
-		case <-time.After(20 * time.Second):
-		}
-		return createEach(a)
-	}}
-	e := consolidating(t, s, consolidatesWith(c))
-
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	first := make(chan error, 1)
-	go func() {
-		_, err := e.Consolidate(ctx, "tenant")
-		first <- err
-	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first job never reached the model")
-	}
-
-	// The job of the first call is claimed, so the second call writes no job of
-	// its own and waits for the one that is running.
-	second := make(chan error, 1)
-	go func() {
-		_, err := e.Consolidate(ctx, "tenant")
-		second <- err
-	}()
-	close(release)
-	if err := <-first; err != nil {
-		t.Fatalf("the first Consolidate() = %v", err)
-	}
-	if err := <-second; err != nil {
-		t.Errorf("Consolidate() while its job is claimed = %v, want it to wait", err)
-	}
-	if got := calls.Load(); got != 1 {
-		t.Errorf("the model was called %d times, want the one pass that held the group", got)
-	}
-
-	// Once the job is done, a call runs again.
-	if _, err := e.Consolidate(ctx, "tenant"); err != nil {
-		t.Errorf("Consolidate() after the job was done = %v, want nil", err)
 	}
 }
 
@@ -1753,19 +1699,19 @@ func (x *textsEmbedder) Embed(_ context.Context, texts []string) (embedding.Resu
 }
 
 // A fact is written with its vector, so the recall that finds the observations
-// of a pending fact embeds nothing. A fact that holds no vector is matched over
+// of a pending fact embeds nothing. A fact that has no vector is matched over
 // words alone, and the embedder reads only the text the pass writes.
 func TestTheRecallOfAPendingFactEmbedsNothing(t *testing.T) {
 	s := open(t, WithCommonTerms(1))
-	_, pass := consolidated(t, s, "Bob moved to Lisbon", "Bob rents a flat in Lisbon")
+	consolidated(t, s, "Bob moved to Lisbon", "Bob rents a flat in Lisbon")
 	x := &textsEmbedder{}
 	c := &fakeModel{answer: func(a *ask) (any, error) {
 		return actionsOut{Dispositions: opens("CREATED-1", "Bob",
 			"Bob lives in Lisbon and rents a flat there.", a.Facts())}, nil
 	}}
 	e := consolidating(t, s, consolidatesWith(c), mnemonic.WithEmbedder(x))
-	if _, err := e.ConsolidateScope(t.Context(), "tenant", mnemonic.ScopeID(pass.Scope)); err != nil {
-		t.Fatalf("ConsolidateScope() = %v", err)
+	if _, err := runPasses(t, e, "tenant"); err != nil {
+		t.Fatalf("runPasses() = %v", err)
 	}
 	for _, text := range x.texts {
 		if text == "Bob moved to Lisbon" || text == "Bob rents a flat in Lisbon" {
@@ -1800,7 +1746,7 @@ func TestAWaveRunsTheBatchesOfAGroupTogether(t *testing.T) {
 
 	// Neither fact matched an observation, so the wave held both back and one
 	// call opened an observation for each.
-	got, err := e.Consolidate(t.Context(), "tenant")
+	got, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1820,13 +1766,13 @@ func TestAWaveRunsTheBatchesOfAGroupTogether(t *testing.T) {
 	// Two more facts, each about one of those observations. The wave holds a
 	// batch for each, and both write.
 	for _, text := range []string{"Bob paints in Lisbon", "Jane sells honey"} {
-		if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+		if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 			Text: text, Class: mnemonic.ClassWorld,
 		}); err != nil {
 			t.Fatalf("WriteFact() = %v", err)
 		}
 	}
-	again, err := e.Consolidate(t.Context(), "tenant")
+	again, err := runPasses(t, e, "tenant")
 	if err != nil {
 		t.Fatalf("Consolidate() = %v", err)
 	}
@@ -1839,5 +1785,88 @@ func TestAWaveRunsTheBatchesOfAGroupTogether(t *testing.T) {
 	if again.Updated != 2 || again.Created != 0 {
 		t.Errorf("the second pass wrote %d observations again and opened %d, want two written and none opened",
 			again.Updated, again.Created)
+	}
+}
+
+// runPasses queues a partition's passes, runs them, and adds up what
+// each recorded. It is what an application does: an engine runs no work and
+// waits for none, so a caller that wants its observations plans the passes,
+// drains the queue and reads the records the passes wrote.
+func runPasses(t *testing.T, e *mnemonic.Engine, p mnemonic.Partition) (*mnemonic.ConsolidationResult, error) {
+	t.Helper()
+	return runPassesOver(t, e, p, scopesOf(p))
+}
+
+// errPassStopped reports a pass of runPassesOver that stopped before it read
+// everything that was pending. The engine reports a stopped pass in the record
+// of that pass, which these tests read, so this is the helper's own error and
+// not one of the library.
+var errPassStopped = errors.New("a consolidation pass stopped")
+
+// runPassesOver is runPasses over the scopes given.
+func runPassesOver(t *testing.T, e *mnemonic.Engine, p mnemonic.Partition,
+	scopes []mnemonic.Scope,
+) (*mnemonic.ConsolidationResult, error) {
+	t.Helper()
+	var out mnemonic.ConsolidationResult
+	// The runs this call reads are the ones it writes, so the records that were
+	// there before it are noted and left out below.
+	before := map[mnemonic.RunID]bool{}
+	for _, r := range everyRun(t, e, p) {
+		before[r.ID] = true
+	}
+	if err := e.PlanConsolidate(t.Context(), p, scopes); err != nil {
+		return &out, err
+	}
+	for {
+		items, err := e.TakeWork(t.Context(), 4, mnemonic.WorkFilter{
+			Types:      []mnemonic.WorkType{mnemonic.WorkTypeConsolidate},
+			Partitions: []mnemonic.Partition{p},
+		})
+		if err != nil || len(items) == 0 {
+			break
+		}
+		for _, item := range items {
+			item.Run(t.Context(), scopes)
+		}
+	}
+
+	var stopped []error
+	held := map[mnemonic.ScopeID]bool{}
+	for _, r := range everyRun(t, e, p) {
+		if before[r.ID] {
+			continue
+		}
+		out.Add(r.ConsolidationResult)
+		held[r.Scope] = true
+		if r.Error != "" {
+			stopped = append(stopped, errors.New(r.Error))
+		}
+	}
+	out.Scopes = len(held)
+	if len(stopped) > 0 {
+		return &out, fmt.Errorf("%w: %d passes stopped: %w",
+			errPassStopped, len(stopped), errors.Join(stopped...))
+	}
+	return &out, nil
+}
+
+// everyRun is every consolidation run a partition holds.
+func everyRun(t *testing.T, e *mnemonic.Engine, p mnemonic.Partition) []mnemonic.ConsolidationRun {
+	t.Helper()
+	var out []mnemonic.ConsolidationRun
+	cursor := ""
+	for {
+		held, err := e.ConsolidationRuns(t.Context(), p, mnemonic.RunSearch{
+			Parameters: page.Parameters[mnemonic.RunSort]{Cursor: cursor, Limit: 200},
+		})
+		if err != nil {
+			t.Fatalf("ConsolidationRuns() = %v", err)
+		}
+		out = append(out, held.Records...)
+		if held.Last || held.Cursor == "" {
+			return out
+		}
+		cursor = held.Cursor
 	}
 }

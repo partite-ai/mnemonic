@@ -14,7 +14,6 @@ import (
 // returns the chunk and its document.
 func indexedChunk(t *testing.T, s *Store, text string, at time.Time, vector []float32, tags ...store.Tag) (store.ChunkID, store.DocumentID) {
 	t.Helper()
-	createPartition(t, s, "tenant")
 	var document store.DocumentID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
@@ -122,7 +121,7 @@ func TestTheSearchOverWordsNarrowsChunksBeforeItsLimit(t *testing.T) {
 	want := []store.RecordRef{{Type: store.RecordChunk, ID: int64(tagged)}}
 
 	for name, f := range map[string]store.RecallFilter{
-		"tags":        {Types: chunks, Tags: []store.Tag{{Key: "project", Value: "x"}}},
+		"tags":        {Types: chunks, Tags: []store.TagMatch{store.MatchTag("project", "x")}},
 		"time window": {Types: chunks, TimeWindow: store.TimeWindow{From: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)}},
 	} {
 		got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {

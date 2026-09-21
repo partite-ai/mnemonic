@@ -396,6 +396,9 @@ func (q *generatedDocumentQueries) InsertDocument(ctx context.Context, params *D
 				case "speaker_role":
 					targets__[i__] = cvt__11
 
+				case "extracted":
+					targets__[i__] = &result__.Extracted
+
 				default:
 					if !strings.HasPrefix(colName__, "$$") {
 						return &result__, fmt.Errorf("unexpected column %s", colName__)
@@ -608,6 +611,9 @@ func (q *generatedDocumentQueries) ListDocuments(ctx context.Context, sort Docum
 			case "speaker_role":
 				targets__[i__] = cvt__16
 
+			case "extracted":
+				targets__[i__] = &result__.Row.Document.Extracted
+
 			case "document":
 				targets__[i__] = &result__.Row.Document
 
@@ -804,6 +810,9 @@ func (q *generatedDocumentQueries) SelectDocument(ctx context.Context, documentI
 				case "speaker_role":
 					targets__[i__] = cvt__13
 
+				case "extracted":
+					targets__[i__] = &result__.Document.Extracted
+
 				case "document":
 					targets__[i__] = &result__.Document
 
@@ -935,6 +944,9 @@ func (q *generatedDocumentQueries) SelectDocumentByExternalID(ctx context.Contex
 
 				case "speaker_role":
 					targets__[i__] = cvt__13
+
+				case "extracted":
+					targets__[i__] = &result__.Document.Extracted
 
 				case "document":
 					targets__[i__] = &result__.Document
@@ -1143,6 +1155,9 @@ func (q *generatedDocumentQueries) SelectDocuments(ctx context.Context, document
 			case "speaker_role":
 				targets__[i__] = cvt__11
 
+			case "extracted":
+				targets__[i__] = &result__.Extracted
+
 			default:
 				if !strings.HasPrefix(colName__, "$$") {
 					return nil, fmt.Errorf("unexpected column %s", colName__)
@@ -1165,56 +1180,5 @@ func (q *generatedDocumentQueries) SelectDocuments(ctx context.Context, document
 	}
 
 	return allRows__, nil
-
-}
-
-func (q *generatedDocumentQueries) SelectLatestDocumentID(ctx context.Context, partitionID int64) (int64, error) {
-	var sqlText__ string
-	vars__ := q.db.CreateVariablesScope()
-	var queryBuildErrs__ []error
-	collectErr__ := func(s string, err error) string {
-		if err != nil {
-			queryBuildErrs__ = append(queryBuildErrs__, err)
-		}
-		return s
-	}
-	_ = collectErr__
-
-	sqlText__ += "SELECT coalesce(max(id), 0) AS latest FROM documents WHERE partition_id = "
-	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
-	sqlText__ += " "
-	sqlText__ += "; "
-
-	var result__ int64
-
-	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
-		return result__, buildErr
-	}
-
-	rowIter__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
-
-	var targets__ []any
-
-	for row__, err__ := range rowIter__ {
-		if err__ != nil {
-			return result__, err__
-		}
-
-		if targets__ == nil {
-
-			targets__ = []any{
-
-				&result__,
-			}
-
-		}
-
-		if err := row__.Scan(targets__...); err != nil {
-			return result__, err
-		}
-		return result__, nil
-	}
-
-	return result__, sql.ErrNoRows
 
 }

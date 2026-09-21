@@ -50,7 +50,7 @@ func (c *conn) searchMemoryText(ctx context.Context, f store.RecallFilter, query
 		// The entities go in the same query as the words, so one score holds
 		// both. A record that links to one of them and holds none of the words
 		// is returned, low: the entity tokens carry a tenth of the weight of
-		// the text. A query that holds no word the index holds still matches
+		// the text. A query that has no word the index holds still matches
 		// the records that link to one of the entities.
 		parts := make([]string, 0, 2)
 		if words := matchAny(kept, weightBody); words != "" {
@@ -79,7 +79,7 @@ func (c *conn) searchMemoryText(ctx context.Context, f store.RecallFilter, query
 // words. A record holds its text at weightBody and one token for each entity it
 // links to at weightEntity, and a search asks for a term at one of them: a
 // query for the entity 7 asks for e7 at weightEntity, so a record whose text
-// holds the word "e7" is no match for it.
+// holds the word "e7" does not match it.
 const (
 	weightBody   = "A"
 	weightEntity = "B"
@@ -109,7 +109,7 @@ func (c *conn) writeMemoryText(ctx context.Context, row int64, kind store.Record
 
 // memorySearchFor turns the text of a search of a list into the condition that
 // a record of the search index matches it. It reports false where the search
-// holds no word that the index can match, which is a search that matches
+// has no word that the index can match, which is a search that matches
 // nothing rather than a search that matches all.
 //
 // It reads the words of a record and not the entities it links to, whichever
@@ -134,30 +134,6 @@ func (c *conn) memorySearchFor(ctx context.Context, text string) (models.MemoryM
 	return match, true, nil
 }
 
-// searchFor turns the text of a search into the query that an index of whole
-// records reads, which holds its terms at no weight.
-func (c *conn) searchFor(ctx context.Context, text string) (optional.Optional[string], bool, error) {
-	return c.searchQuery(ctx, text, "")
-}
-
-// searchQuery turns the text of a search into a query over the terms of an
-// index, asking for each term at one weight. It reports false where the search
-// holds no word the index can match, which is a search that matches nothing
-// rather than a search that matches all.
-func (c *conn) searchQuery(ctx context.Context, text, weight string) (optional.Optional[string], bool, error) {
-	if text == "" {
-		return optional.Nil[string](), true, nil
-	}
-	words, err := c.queryWords(ctx, text)
-	if err != nil {
-		return optional.Nil[string](), false, err
-	}
-	if len(words) == 0 {
-		return optional.Nil[string](), false, nil
-	}
-	return optional.Of(matchAny(words, weight)), true, nil
-}
-
 // matchAny returns the query that matches a record holding any of the terms, at
 // the weight given. An empty weight matches a term at any weight.
 func matchAny(terms []string, weight string) string {
@@ -173,7 +149,7 @@ func matchAny(terms []string, weight string) string {
 
 // entityMatch returns the query that matches a record linking to any of the
 // entities given. The tokens are asked for at the weight that holds them, so a
-// record whose text holds the word "e7" is no match for the entity 7.
+// record whose text holds the word "e7" does not match the entity 7.
 func entityMatch(ids []store.EntityID) string {
 	held := make([]string, len(ids))
 	for i, id := range ids {
@@ -187,7 +163,7 @@ func entityMatch(ids []store.EntityID) string {
 //
 // One search reads the index over what a record says, the other the index over
 // what it links to, and each returns its own best. A record that either
-// returned is kept, so a record that holds no word of the query enters where it
+// returned is kept, so a record that has no word of the query enters where it
 // links to an entity the search by meaning put first. The links of a record are
 // worth a fraction of its words, which is what linkWeight holds.
 func (c *conn) searchMemoryExtension(ctx context.Context, f store.RecallFilter, words []string,
@@ -327,7 +303,7 @@ func ranked(rising bool, limit int, sets ...[]candidate) []candidate {
 // writes it into a query. The table is the alias the query gives the index.
 //
 // The state reaches the rows of facts and no other row, because an observation
-// holds no state.
+// has no state.
 func memoryFilter(f store.RecallFilter, table string) models.MemoryFilter {
 	out := models.MemoryFilter{
 		Table:      table,
@@ -335,11 +311,8 @@ func memoryFilter(f store.RecallFilter, table string) models.MemoryFilter {
 		FactState:  string(store.FactActive),
 		MinFacts:   f.MinFacts,
 		TimeWindow: timeWindow(f.TimeWindow),
-		ScopeTags:  modelTags(f.ScopeTags),
 	}
-	for _, t := range f.Tags {
-		out.Tags = append(out.Tags, models.Tag{Key: t.Key, Value: t.Value})
-	}
+	out.Tags = modelMatches(f.Tags)
 	return out
 }
 

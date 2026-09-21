@@ -29,27 +29,24 @@ func (r *reader) Ask(_ context.Context, req *model.Request, into any) (model.Usa
 }
 
 // batching returns an engine whose work a test drives itself.
-func batching(t *testing.T, s *Store, x model.Model, opts ...mnemonic.Option) (*mnemonic.Engine, mnemonic.WorkQueue, func(mnemonic.DocumentInput, string)) {
+func batching(t *testing.T, s *Store, x model.Model, opts ...mnemonic.Option) (*mnemonic.Engine, *mnemonic.Engine, func(mnemonic.DocumentInput, string)) {
 	t.Helper()
 	return batchingUnder(t, s, x, quiet, opts...)
 }
 
 // batchingUnder is batching with a failure policy of the caller's choosing.
-func batchingUnder(t *testing.T, s *Store, x model.Model, policy mnemonic.WorkFailurePolicy, opts ...mnemonic.Option) (*mnemonic.Engine, mnemonic.WorkQueue, func(mnemonic.DocumentInput, string)) {
+func batchingUnder(t *testing.T, s *Store, x model.Model, policy mnemonic.WorkFailurePolicy, opts ...mnemonic.Option) (*mnemonic.Engine, *mnemonic.Engine, func(mnemonic.DocumentInput, string)) {
 	t.Helper()
-	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s, append([]mnemonic.Option{
 		extractsWith(x),
-		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkFailurePolicy(policy),
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }),
 	}, opts...)...)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
-	return e, <-queue, func(d mnemonic.DocumentInput, text string) {
+	prepare(t)
+	return e, e, func(d mnemonic.DocumentInput, text string) {
 		t.Helper()
 		if _, err := e.Ingest(t.Context(), "tenant", d, strings.NewReader(text)); err != nil {
 			t.Fatalf("Ingest() = %v", err)
@@ -59,9 +56,9 @@ func batchingUnder(t *testing.T, s *Store, x model.Model, policy mnemonic.WorkFa
 
 // extracted packs what is waiting, takes every piece of extraction work and
 // runs it.
-func extracted(t *testing.T, e *mnemonic.Engine, q mnemonic.WorkQueue) int {
+func extracted(t *testing.T, e *mnemonic.Engine, q *mnemonic.Engine) int {
 	t.Helper()
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 	items, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{
@@ -71,7 +68,7 @@ func extracted(t *testing.T, e *mnemonic.Engine, q mnemonic.WorkQueue) int {
 		t.Fatalf("TakeWork() = %v", err)
 	}
 	for _, item := range items {
-		if err := item.Run(t.Context()); err != nil {
+		if err := item.Run(t.Context(), scopesOf("tenant")); err != nil {
 			t.Fatalf("Run() = %v", err)
 		}
 	}
@@ -116,9 +113,7 @@ func TestABatchDoesNotSpanATurnTheScopeDoesNotSelect(t *testing.T) {
 	s := open(t)
 	x := &reader{}
 	e, q, ingest := batching(t, s, x)
-	if _, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"}); err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
+	declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"})
 	bob := []mnemonic.Tag{{Key: "user", Value: "bob"}}
 	ingest(mnemonic.DocumentInput{Conversation: "chat", Sequence: 1, Tags: bob}, "Should we cancel the Lisbon trip?")
 	ingest(mnemonic.DocumentInput{Conversation: "chat", Sequence: 2}, "No, Dana still wants to go.")
@@ -144,39 +139,36 @@ func TestClearScopeRemovesTheExtractionOfTheScopeThatHasNotRun(t *testing.T) {
 	s := open(t)
 	x := &reader{}
 	e, q, ingest := batching(t, s, x)
-	user, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{
-		Key: "user", Name: "The user", ExtractionInstructions: "what the user said",
+	user := declareScope(t, "tenant", mnemonic.Scope{
+		Key: "user", Match: "user", ExtractionInstructions: "what the user said",
 	})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
 	ingest(mnemonic.DocumentInput{Tags: []mnemonic.Tag{{Key: "user", Value: "bob"}}}, "Bob moved to Lisbon.")
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'extract'`); got != 2 {
 		t.Fatalf("%d extraction jobs, want one for each set of instructions", got)
 	}
 
-	if err := e.ClearScope(t.Context(), "tenant", user.ID); err != nil {
+	if err := e.ClearScope(t.Context(), "tenant", user); err != nil {
 		t.Fatalf("ClearScope() = %v", err)
 	}
-	if got := count(t, s, `SELECT count(*) FROM pending_extraction WHERE scope_id = ?`, int64(user.ID)); got != 0 {
+	if got := count(t, s, `SELECT count(*) FROM pending_extraction WHERE scope_id = ?`, string(user.ID)); got != 0 {
 		t.Errorf("%d chunks wait for the cleared scope, want none", got)
 	}
 	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'extract'`); got != 1 {
 		t.Errorf("%d extraction jobs, want the one of the unsliced scope", got)
 	}
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction
-		WHERE scope_id <> ? AND job_id IS NOT NULL`, int64(user.ID)); got != 1 {
+		WHERE scope_id <> ? AND job_id IS NOT NULL`, string(user.ID)); got != 1 {
 		t.Errorf("%d chunks of the unsliced scope held by a job, want the one planned", got)
 	}
 
 	extracted(t, e, q)
-	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = ?`, int64(user.ID)); got != 0 {
+	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = ?`, string(user.ID)); got != 0 {
 		t.Errorf("%d facts of the cleared scope, want none from work planned before the clear", got)
 	}
-	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id <> ?`, int64(user.ID)); got != 1 {
+	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id <> ?`, string(user.ID)); got != 1 {
 		t.Errorf("%d facts of the unsliced scope, want the one its job wrote", got)
 	}
 }
@@ -188,19 +180,16 @@ func TestClearScopeReturnsTheChunksOfAJobItSharedToThePendingSet(t *testing.T) {
 	s := open(t)
 	x := &reader{}
 	e, q, ingest := batching(t, s, x)
-	user, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
+	user := declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"})
 	ingest(mnemonic.DocumentInput{Tags: []mnemonic.Tag{{Key: "user", Value: "bob"}}}, "Bob moved to Lisbon.")
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'extract'`); got != 1 {
 		t.Fatalf("%d extraction jobs, want one job for both scopes", got)
 	}
 
-	if err := e.ClearScope(t.Context(), "tenant", user.ID); err != nil {
+	if err := e.ClearScope(t.Context(), "tenant", user); err != nil {
 		t.Fatalf("ClearScope() = %v", err)
 	}
 	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'extract'`); got != 0 {
@@ -213,10 +202,10 @@ func TestClearScopeReturnsTheChunksOfAJobItSharedToThePendingSet(t *testing.T) {
 	if got := extracted(t, e, q); got != 1 {
 		t.Fatalf("%d pieces of extraction work, want the one the planner packed again", got)
 	}
-	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = ?`, int64(user.ID)); got != 0 {
+	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = ?`, string(user.ID)); got != 0 {
 		t.Errorf("%d facts of the cleared scope, want none", got)
 	}
-	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id <> ?`, int64(user.ID)); got != 1 {
+	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id <> ?`, string(user.ID)); got != 1 {
 		t.Errorf("%d facts of the unsliced scope, want the one its work wrote", got)
 	}
 }
@@ -227,14 +216,11 @@ func TestAJobRunningAtAClearWritesNothing(t *testing.T) {
 	s := open(t)
 	x := &reader{}
 	e, q, ingest := batching(t, s, x)
-	user, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{
-		Key: "user", Name: "The user", ExtractionInstructions: "what the user said",
+	user := declareScope(t, "tenant", mnemonic.Scope{
+		Key: "user", Match: "user", ExtractionInstructions: "what the user said",
 	})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
 	ingest(mnemonic.DocumentInput{Tags: []mnemonic.Tag{{Key: "user", Value: "bob"}}}, "Bob moved to Lisbon.")
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 	items, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{
@@ -247,18 +233,18 @@ func TestAJobRunningAtAClearWritesNothing(t *testing.T) {
 		t.Fatalf("took %d pieces of extraction work, want 2", len(items))
 	}
 
-	if err := e.ClearScope(t.Context(), "tenant", user.ID); err != nil {
+	if err := e.ClearScope(t.Context(), "tenant", user); err != nil {
 		t.Fatalf("ClearScope() = %v", err)
 	}
 	for _, item := range items {
 		// The work of the cleared scope fails to commit, and the failure is
 		// what this test is about.
-		_ = item.Run(t.Context())
+		_ = item.Run(t.Context(), scopesOf("tenant"))
 	}
-	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = ?`, int64(user.ID)); got != 0 {
+	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = ?`, string(user.ID)); got != 0 {
 		t.Errorf("%d facts of the cleared scope, want none from a job whose claim the clear took", got)
 	}
-	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id <> ?`, int64(user.ID)); got != 1 {
+	if got := count(t, s, `SELECT count(*) FROM facts WHERE scope_id <> ?`, string(user.ID)); got != 1 {
 		t.Errorf("%d facts of the unsliced scope, want the one its job wrote", got)
 	}
 }
@@ -432,7 +418,7 @@ func TestARefusedBatchFailsTheWork(t *testing.T) {
 		t.Errorf("%d facts, want none from a batch the model refused", got)
 	}
 	// The chunks leave the pending set and the job goes to the failed table,
-	// so the planner writes no second call over them.
+	// so the planner does not write a second call over them.
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction`); got != 0 {
 		t.Errorf("%d chunks wait for extraction, want none after a refusal", got)
 	}
@@ -468,7 +454,7 @@ func TestARefusedBatchFailsTheWork(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("%d pieces of work after the requeue, want the batch", len(items))
 	}
-	if err := items[0].Run(t.Context()); err != nil {
+	if err := items[0].Run(t.Context(), scopesOf("tenant")); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if got := count(t, s, `SELECT count(*) FROM facts`); got != 4 {

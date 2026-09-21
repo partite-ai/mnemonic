@@ -154,8 +154,6 @@ func (f *fakeSystemTx) PendingConsolidation(context.Context, int) ([]store.Group
 	return nil, nil
 }
 
-func (f *fakeSystemTx) EnsureSchedule(context.Context, string, time.Time) error { return nil }
-
 func (f *fakeStore) Read(ctx context.Context, p store.Partition, fn func(context.Context, store.ReadTx) error) error {
 	f.reads++
 	return fn(ctx, f.tx)
@@ -164,7 +162,7 @@ func (f *fakeStore) Read(ctx context.Context, p store.Partition, fn func(context
 // newEngine returns an engine that takes no work.
 func newEngine(t *testing.T, s store.Store, opts ...Option) *Engine {
 	t.Helper()
-	e, err := New(s, append(opts, WithoutWork())...)
+	e, err := New(s, opts...)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
@@ -176,7 +174,7 @@ func newFake(t *testing.T, scopes ...store.Scope) (*Engine, *fakeStore) {
 	t.Helper()
 	s := &fakeStore{tx: &fakeTx{scopes: scopes}}
 	// These tests exercise ingest, so the engine takes no work.
-	e, err := New(s, WithoutWork())
+	e, err := New(s)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
@@ -189,7 +187,7 @@ func ingest(m *Engine, d DocumentInput, content string) (DocumentID, error) {
 }
 
 func TestIngestWritesTheDocumentAndItsChunks(t *testing.T) {
-	m, s := newFake(t, store.Scope{ID: 7, Key: "user", ExtractionEnabled: true, ConsolidationEnabled: true})
+	m, s := newFake(t, store.Scope{ID: "7", Key: "user"})
 
 	id, err := ingest(m, DocumentInput{
 		ExternalID: "msg-1",
@@ -221,7 +219,7 @@ func TestIngestWritesTheDocumentAndItsChunks(t *testing.T) {
 // Ingest reads no scope and creates no partition. It writes the document and
 // its chunks, and the store puts the chunks in the pending set.
 func TestIngestWritesTheDocumentAndItsChunksAlone(t *testing.T) {
-	m, s := newFake(t, store.Scope{ID: 7, Key: "user", ExtractionEnabled: true, ConsolidationEnabled: true})
+	m, s := newFake(t, store.Scope{ID: "7", Key: "user"})
 	if _, err := ingest(m, DocumentInput{Tags: []Tag{{Key: "user", Value: "bob"}}}, "hello"); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
@@ -243,7 +241,7 @@ func TestIngestTurnsIndexingIntoWorkAndAFlag(t *testing.T) {
 		{IndexNone, false, 0},
 	}
 	for _, c := range cases {
-		m, s := newFake(t, store.Scope{ID: 1, Key: "user", ExtractionEnabled: true, ConsolidationEnabled: true})
+		m, s := newFake(t, store.Scope{ID: "1", Key: "user"})
 		if _, err := ingest(m, DocumentInput{
 			Indexing: c.indexing,
 			Tags:     []Tag{{Key: "user", Value: "bob"}},
@@ -416,7 +414,7 @@ func (f *failingReader) Read(p []byte) (int, error) {
 
 // A document of several chunks gives the store the jobs of every chunk once.
 func TestIngestGivesTheStoreTheWorkOfEveryChunk(t *testing.T) {
-	s := &fakeStore{tx: &fakeTx{scopes: []store.Scope{{ID: 1, Key: "user", ExtractionEnabled: true, ConsolidationEnabled: true}}}}
+	s := &fakeStore{tx: &fakeTx{scopes: []store.Scope{{ID: "1", Key: "user"}}}}
 	m := newEngine(t, s, WithChunkBudget(20))
 
 	if _, err := m.Ingest(context.Background(), "tenant", DocumentInput{

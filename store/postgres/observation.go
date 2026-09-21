@@ -28,7 +28,7 @@ func (c *conn) createObservation(ctx context.Context, o store.ObservationCreate)
 	}
 	row, err := c.q.observation.InsertObservation(ctx, &models.ObservationCreateParams{
 		PartitionID:   pid,
-		ScopeID:       idOf(int64(o.Scope)),
+		ScopeID:       nameOf((o.Scope)),
 		Topic:         o.Topic,
 		Text:          o.Text,
 		Class:         string(o.Class),
@@ -364,7 +364,7 @@ func (c *conn) dirtyObservations(ctx context.Context, g store.ConsolidationGroup
 	if limit < 1 {
 		return nil, nil
 	}
-	rows, err := c.q.observation.SelectDirtyObservations(ctx, int64(g.Scope), string(g.Class),
+	rows, err := c.q.observation.SelectDirtyObservations(ctx, string(g.Scope), string(g.Class),
 		g.Tag.Key, g.Tag.Value, int64(limit))
 	if err != nil {
 		return nil, fmt.Errorf("read the observations that need a rebuild: %w", err)
@@ -405,7 +405,7 @@ func (c *conn) observationRows(ctx context.Context, rows []*models.Observation) 
 			Topic:    r.Topic,
 			Text:     r.Text,
 			Class:    store.Class(r.Class),
-			Scope:    store.ScopeID(int64Of(r.ScopeID)),
+			Scope:    store.ScopeID(stringOf(r.ScopeID)),
 			ScopeTag: store.Tag{Key: r.ScopeTagKey, Value: r.ScopeTagValue},
 			Facts:    facts[r.ID],
 			Period: store.TimeRange{

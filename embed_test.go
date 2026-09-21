@@ -62,7 +62,7 @@ func embedWork(t *testing.T, em embedding.Embedder) (*fakeStore, *fakeClaimant, 
 	c := &fakeClaimant{store: s, drained: make(chan struct{})}
 	s.claim = c
 
-	opts := []Option{WithoutWork()}
+	opts := []Option{}
 	if em != nil {
 		opts = append(opts, WithEmbedder(em))
 	}
@@ -76,7 +76,7 @@ func embedWork(t *testing.T, em embedding.Embedder) (*fakeStore, *fakeClaimant, 
 		ID:        1,
 		Partition: "tenant",
 		Type:      store.JobEmbed,
-		Subject:   store.RecordRef{Type: store.RecordChunk, ID: 7},
+		Subject:   store.JobSubject{Type: store.RecordChunk, ID: "7"},
 	}
 	return s, c, WorkItem{Type: WorkTypeEmbed, Partition: "tenant", engine: e, claim: c, job: job}
 }
@@ -85,7 +85,7 @@ func TestEmbedWritesTheEmbeddingAndTakesTheWorkOut(t *testing.T) {
 	em := &fakeEmbedder{vectors: [][]float32{{1, 2, 3}}}
 	s, c, item := embedWork(t, em)
 
-	if err := item.Run(t.Context()); err != nil {
+	if err := item.Run(t.Context(), nil); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if !slices.Equal(em.saw, []string{"Bob moved to San Francisco."}) {
@@ -113,7 +113,7 @@ func TestEmbedWritesTheEmbeddingAndTakesTheWorkOut(t *testing.T) {
 func TestAnEngineWithNoEmbedderLeavesTheWork(t *testing.T) {
 	s, c, item := embedWork(t, nil)
 
-	if err := item.Run(t.Context()); err != nil {
+	if err := item.Run(t.Context(), nil); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if !slices.Equal(c.retried, []store.JobID{1}) {
@@ -131,7 +131,7 @@ func TestContentThatIsRefusedIsSetAside(t *testing.T) {
 	em := &fakeEmbedder{err: &provider.Refusal{Reason: "input is too long"}}
 	_, c, item := embedWork(t, em)
 
-	if err := item.Run(t.Context()); err != nil {
+	if err := item.Run(t.Context(), nil); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if !slices.Equal(c.abandoned, []store.JobID{1}) {
@@ -149,7 +149,7 @@ func TestAFaultThatMayPassReturnsTheWork(t *testing.T) {
 	em := &fakeEmbedder{err: errors.New("connection reset")}
 	_, c, item := embedWork(t, em)
 
-	if err := item.Run(t.Context()); err != nil {
+	if err := item.Run(t.Context(), nil); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if !slices.Equal(c.retried, []store.JobID{1}) {
@@ -165,7 +165,7 @@ func TestARecordThatIsGoneTakesTheWorkOut(t *testing.T) {
 	s, c, item := embedWork(t, em)
 	s.tx.records = store.RecordSet{}
 
-	if err := item.Run(t.Context()); err != nil {
+	if err := item.Run(t.Context(), nil); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if !slices.Equal(c.done, []store.JobID{1}) {
@@ -184,7 +184,7 @@ func TestWorkThisProcessDoesNotKnowIsLeftAlone(t *testing.T) {
 	_, c, item := embedWork(t, em)
 	item.Type = "something-else"
 
-	if err := item.Run(t.Context()); err != nil {
+	if err := item.Run(t.Context(), nil); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if !slices.Equal(c.retried, []store.JobID{1}) {
@@ -195,10 +195,10 @@ func TestWorkThisProcessDoesNotKnowIsLeftAlone(t *testing.T) {
 func TestAnEmbedderCanBeSetOnlyOnce(t *testing.T) {
 	em := &fakeEmbedder{}
 	s := &fakeStore{tx: &fakeTx{}}
-	if _, err := New(s, WithoutWork(), WithEmbedder(em), WithEmbedder(em)); err == nil {
+	if _, err := New(s, WithEmbedder(em), WithEmbedder(em)); err == nil {
 		t.Error("New() = nil, want an error for two embedders")
 	}
-	if _, err := New(s, WithoutWork(), WithEmbedder(nil)); err == nil {
+	if _, err := New(s, WithEmbedder(nil)); err == nil {
 		t.Error("New() = nil, want an error for an embedder that is nil")
 	}
 }
@@ -209,7 +209,7 @@ func TestTheStoredSizeComesFromTheVector(t *testing.T) {
 	em := &fakeEmbedder{vectors: [][]float32{{1, 2, 3, 4, 5}}}
 	s, _, item := embedWork(t, em)
 
-	if err := item.Run(t.Context()); err != nil {
+	if err := item.Run(t.Context(), nil); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	got := s.tx.embeddings[0].Embedding.Format
@@ -228,7 +228,7 @@ func TestAnEmbeddingOfNoDimensionsIsAFault(t *testing.T) {
 	}
 	s, c, item := embedWork(t, em)
 
-	if err := item.Run(t.Context()); err != nil {
+	if err := item.Run(t.Context(), nil); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if len(s.tx.embeddings) != 0 {

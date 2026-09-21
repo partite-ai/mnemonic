@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/partite-ai/modelg"
@@ -16,22 +17,24 @@ import (
 
 // A claimant owns a set of claims on the queue.
 //
-// SQLite is embedded and has no session that another connection can ask about,
-// so the newest claimant owns the queue. A claimant writes its identity when it
-// opens and never writes it again. Identities only rise, so the newest claimant
-// holds the highest one, and a claimant that finds a higher one has been
-// superseded and stops.
+// A store can have as many claimants as the application opens, and each one
+// runs only the work it claimed. The claim is a column on the job, so two
+// claimants never take the same work.
 //
-// A crash leaves behind the claims of the process that died. The next process
-// to open takes the queue and frees them, so nothing waits for a timeout. A
-// pause leaves the paused process as the owner, and its claims hold for as long
-// as the pause lasts.
+// SQLite is embedded and has no session another connection can ask about, so a
+// claim outlives the process that took it: a crash leaves its claims behind and
+// nothing frees them. One process writes one SQLite database, so call
+// [Store.ReleaseAllClaims] at startup. [Store.ListClaimedJobs] shows them
+// first, if you want to look.
 type claimant struct {
 	store *Store
 	id    int64
+
+	// closed takes this claimant off the store's count, once.
+	closed sync.Once
 }
 
-// Claimant opens an owner of claims, and makes it the owner of the queue.
+// Claimant opens an owner of claims.
 func (s *Store) Claimant(ctx context.Context) (store.Claimant, error) {
 	var id int64
 	err := s.write(ctx, func(ctx context.Context, c *conn) error {
@@ -47,78 +50,24 @@ func (s *Store) Claimant(ctx context.Context) (store.Claimant, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open claimant: %w", err)
 	}
+	s.claimantsMu.Lock()
+	s.claimants++
+	s.claimantsMu.Unlock()
 	return &claimant{store: s, id: id}, nil
 }
 
-// owns reports whether this claimant still owns the queue. It writes nothing.
-//
-// The store allows one claimant at a time, and the newest one holds every claim
-// there is, so a claimant that is still the newest still holds each job it
-// claimed.
-func (c *claimant) owns(ctx context.Context, conn *conn) error {
-	newest, ok, err := found(conn.q.claimant.NewestClaimant(ctx))
-	if err != nil {
-		return fmt.Errorf("read the owner of the queue: %w", err)
-	}
-	if !ok || newest.ID != c.id {
-		return store.ErrSuperseded
-	}
-	return nil
-}
-
-// own reports that this claimant still owns the queue, and takes the claims of
-// every claimant that came before it.
-func (c *claimant) own(ctx context.Context, conn *conn) error {
-	if err := c.owns(ctx, conn); err != nil {
-		return err
-	}
-	// The claims of a claimant that is gone are free, and the rows that named
-	// it are of no more use.
-	if err := conn.q.job.ReleaseClaimsNotOf(ctx, c.id); err != nil {
-		return fmt.Errorf("free the claims of an older claimant: %w", err)
-	}
-	if err := conn.q.schedule.ReleaseSchedulesNotOf(ctx, c.id); err != nil {
-		return fmt.Errorf("free the periodic work of an older claimant: %w", err)
-	}
-	if err := conn.q.claimant.DeleteClaimantsBefore(ctx, c.id); err != nil {
-		return fmt.Errorf("forget an older claimant: %w", err)
-	}
-	return nil
-}
-
-// Claim takes the periodic work and the jobs in one transaction, so a claim
-// that fails leaves nothing claimed.
-func (c *claimant) Claim(ctx context.Context, f store.ClaimFilter, n int) ([]store.Schedule, []store.Job, error) {
-	var schedules []store.Schedule
+// Claim takes the jobs in one transaction, so a failed claim takes nothing.
+func (c *claimant) Claim(ctx context.Context, f store.ClaimFilter, n int) ([]store.Job, error) {
 	var jobs []store.Job
 	err := c.store.write(ctx, func(ctx context.Context, conn *conn) error {
-		if err := c.own(ctx, conn); err != nil {
-			return err
-		}
-		now := stamp(time.Now())
-		for _, name := range f.Schedules {
-			if len(schedules) >= n {
-				return nil
-			}
-			row, ok, err := found(conn.q.schedule.ClaimSchedule(ctx, c.id, now, name))
-			if err != nil {
-				return fmt.Errorf("claim periodic work: %w", err)
-			}
-			if ok {
-				schedules = append(schedules, scheduleFrom(row))
-			}
-		}
-		if len(schedules) >= n {
-			return nil
-		}
 		var err error
-		jobs, err = claimJobs(ctx, conn, c.id, now, f, n-len(schedules))
+		jobs, err = claimJobs(ctx, conn, c.id, stamp(time.Now()), f, n)
 		return err
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return schedules, jobs, nil
+	return jobs, nil
 }
 
 // claimJobs claims up to n jobs that match the filter for one claimant.
@@ -137,6 +86,15 @@ func claimJobs(ctx context.Context, conn *conn, claimant int64, now time.Time, f
 	if len(rows) == 0 {
 		return nil, nil
 	}
+	return jobsFrom(ctx, conn, rows)
+}
+
+// jobsFrom turns job rows into what a caller reads, each with its partition
+// key.
+func jobsFrom(ctx context.Context, conn *conn, rows []*models.Job) ([]store.Job, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
 	keys, err := partitionKeys(ctx, conn, rows)
 	if err != nil {
 		return nil, err
@@ -147,7 +105,7 @@ func claimJobs(ctx context.Context, conn *conn, claimant int64, now time.Time, f
 			ID:           store.JobID(r.ID),
 			Partition:    keys[r.PartitionID],
 			Type:         store.JobType(r.Type),
-			Subject:      store.RecordRef{Type: store.RecordType(r.SubjectType), ID: r.SubjectID},
+			Subject:      store.JobSubject{Type: store.RecordType(r.SubjectType), ID: r.SubjectID},
 			Payload:      r.Payload,
 			Attempts:     int(r.Attempts),
 			LastFailedAt: value(r.LastFailedAt),
@@ -217,43 +175,14 @@ func (c *claimant) Abandon(ctx context.Context, j store.Job, reason string) erro
 	})
 }
 
-// FinishSchedule releases the claim and sets the next run.
-func (c *claimant) FinishSchedule(ctx context.Context, s store.Schedule, next time.Time, failure string) error {
-	attempts := 0
-	if failure != "" {
-		attempts = s.Attempts + 1
-	}
-	return c.store.write(ctx, func(ctx context.Context, conn *conn) error {
-		return kept(conn.q.schedule.FinishSchedule(ctx, stamp(next), int64(attempts),
-			stamp(time.Now()), failure, s.Name, c.id))
-	})
-}
-
-// ReleaseSchedule releases the claim on periodic work that did not run, and
-// leaves the rest of the schedule as it is.
-func (c *claimant) ReleaseSchedule(ctx context.Context, s store.Schedule) error {
-	return c.store.write(ctx, func(ctx context.Context, conn *conn) error {
-		return kept(conn.q.schedule.ReleaseSchedule(ctx, s.Name, c.id))
-	})
-}
-
-// scheduleFrom turns a row into a schedule.
-func scheduleFrom(r *models.Schedule) store.Schedule {
-	return store.Schedule{
-		Name:      r.Name,
-		RunAfter:  r.RunAfter,
-		Attempts:  int(r.Attempts),
-		LastRunAt: value(r.LastRunAt),
-		LastError: r.LastError,
-	}
-}
-
 // Close frees the claims this claimant holds and forgets it.
 func (c *claimant) Close(ctx context.Context) error {
+	defer c.closed.Do(func() {
+		c.store.claimantsMu.Lock()
+		c.store.claimants--
+		c.store.claimantsMu.Unlock()
+	})
 	return c.store.write(ctx, func(ctx context.Context, conn *conn) error {
-		if err := conn.q.schedule.ReleaseSchedulesOf(ctx, c.id); err != nil {
-			return fmt.Errorf("free the periodic work of this claimant: %w", err)
-		}
 		if err := conn.q.job.ReleaseClaimsOf(ctx, c.id); err != nil {
 			return fmt.Errorf("free the claims of this claimant: %w", err)
 		}
@@ -297,39 +226,53 @@ func value[T any](o optional.Optional[T]) T {
 	return o.Value()
 }
 
-// FencedStore returns a store whose write transactions commit only while this
-// claimant still owns the queue.
-func (c *claimant) FencedStore() store.Store {
-	return &fencedStore{Store: c.store, claimant: c}
-}
+// FencedStore returns the store. Nothing can take a claim away from a claimant
+// here, so no write needs a guard: a claim stands until its claimant releases
+// it, and a dead process releases nothing.
+func (c *claimant) FencedStore() store.Store { return c.store }
 
-// A fencedStore writes through a store, and commits a write only while one
-// claimant still owns the queue. Reads and the opening of a claimant pass
-// through unchanged.
+// ReleaseAllClaims frees every claim in the store, whoever took it, and returns
+// how many it freed. The claimants are forgotten too.
 //
-// The check runs after the work of a transaction and inside it. SQLite takes
-// the write lock at the first write of a transaction, and a write needs a
-// current snapshot, so no newer claimant commits between the check and the
-// commit it guards.
-type fencedStore struct {
-	store.Store
-	claimant *claimant
+// A claim outlives the process that took it, so claims from a dead process
+// stand until something frees them. One process writes one SQLite database, so
+// call this at startup to make the previous process's work claimable again.
+//
+// It fails, and frees nothing, while this store holds an open claimant. Every
+// claim there is would go, this process would take its own work away, and the
+// claimant it opened would then hold a row that this call removed. Call it
+// before the first [Store.Claimant] and after the last close.
+func (s *Store) ReleaseAllClaims(ctx context.Context) (int, error) {
+	s.claimantsMu.Lock()
+	defer s.claimantsMu.Unlock()
+	if s.claimants > 0 {
+		return 0, fmt.Errorf("free the claims of the store: %d claimants are open", s.claimants)
+	}
+	var n int
+	err := s.write(ctx, func(ctx context.Context, c *conn) error {
+		rows, err := c.q.job.ReleaseAllClaims(ctx)
+		if err != nil {
+			return fmt.Errorf("free the claims of the store: %w", err)
+		}
+		n = len(rows)
+		return c.q.claimant.DeleteClaimants(ctx)
+	})
+	return n, err
 }
 
-func (f *fencedStore) Write(ctx context.Context, p store.Partition, fn func(context.Context, store.WriteTx) error) error {
-	return f.Store.Write(ctx, p, func(ctx context.Context, tx store.WriteTx) error {
-		if err := fn(ctx, tx); err != nil {
-			return err
+// ListClaimedJobs returns every job the store holds a claim on, oldest first.
+//
+// An application reads it before [Store.ReleaseAllClaims] to see what the
+// process that died was running.
+func (s *Store) ListClaimedJobs(ctx context.Context) ([]store.Job, error) {
+	var out []store.Job
+	err := s.read(ctx, func(ctx context.Context, c *conn) error {
+		rows, err := c.q.job.SelectClaimedJobs(ctx)
+		if err != nil {
+			return fmt.Errorf("read the claimed jobs of the store: %w", err)
 		}
-		return f.claimant.owns(ctx, tx.(*writeTx).conn)
+		out, err = jobsFrom(ctx, c, rows)
+		return err
 	})
-}
-
-func (f *fencedStore) WriteSystem(ctx context.Context, fn func(context.Context, store.SystemWriteTx) error) error {
-	return f.Store.WriteSystem(ctx, func(ctx context.Context, tx store.SystemWriteTx) error {
-		if err := fn(ctx, tx); err != nil {
-			return err
-		}
-		return f.claimant.owns(ctx, tx.(*systemTx).conn)
-	})
+	return out, err
 }

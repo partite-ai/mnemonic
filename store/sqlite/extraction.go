@@ -16,7 +16,7 @@ func (c *conn) removePending(ctx context.Context, chunks []store.ChunkID, scopes
 	if len(chunks) == 0 || len(scopes) == 0 {
 		return nil
 	}
-	if err := c.q.extraction.DeletePendingExtraction(ctx, inValues(chunks), inValues(scopes)); err != nil {
+	if err := c.q.extraction.DeletePendingExtraction(ctx, inValues(chunks), inStrings(scopes)); err != nil {
 		return fmt.Errorf("remove the chunks that were read: %w", err)
 	}
 	return nil
@@ -31,8 +31,26 @@ func (c *conn) removePending(ctx context.Context, chunks []store.ChunkID, scopes
 // job, and the third sets the job of each row from that key and clears the key.
 // A key is therefore set only inside the transaction of a run, and each job id
 // comes from the insert that made it.
-func (c *conn) planExtraction(ctx context.Context, p store.ExtractionPlan) (int, error) {
-	err := c.q.extraction.AssignExtractionBatches(ctx, int64(p.Chunks), int64(p.Tokens))
+func (c *conn) planExtraction(ctx context.Context, p store.ExtractionPlan, scopes []store.Scope) (int, error) {
+	pid, err := c.partitionID(ctx)
+	if err != nil || pid == 0 {
+		return 0, err
+	}
+	held, err := scopesJSON(scopes)
+	if err != nil {
+		return 0, err
+	}
+	// A document is matched against the scopes one time. A scope declared
+	// afterwards reads what came before it through a backfill.
+	err = c.q.extraction.InsertPlannedPendingExtraction(ctx, held, pid, stamp(time.Now()))
+	if err != nil {
+		return 0, fmt.Errorf("write the chunks that wait for extraction: %w", err)
+	}
+	if err := c.q.extraction.MarkDocumentsExtracted(ctx, pid); err != nil {
+		return 0, fmt.Errorf("record the documents a planning run read: %w", err)
+	}
+
+	err = c.q.extraction.AssignExtractionBatches(ctx, held, int64(p.Chunks), int64(p.Tokens))
 	if err != nil {
 		return 0, fmt.Errorf("put the chunks that wait for extraction in batches: %w", err)
 	}
@@ -91,8 +109,16 @@ func conflictPairs(held []store.ExtractionConflict) (string, error) {
 // planMerges packs the conflicts that are ready to decide into merge calls,
 // writes the job that makes each call, and holds the conflicts of each call
 // against its job, in the three statements that planExtraction runs.
-func (c *conn) planMerges(ctx context.Context) (int, error) {
-	if err := c.q.extraction.AssignMergeBatches(ctx); err != nil {
+func (c *conn) planMerges(ctx context.Context, scopes []store.Scope) (int, error) {
+	pid, err := c.partitionID(ctx)
+	if err != nil || pid == 0 {
+		return 0, err
+	}
+	held, err := scopesJSON(scopes)
+	if err != nil {
+		return 0, err
+	}
+	if err := c.q.extraction.AssignMergeBatches(ctx, held); err != nil {
 		return 0, fmt.Errorf("put the conflicts that are ready in merge calls: %w", err)
 	}
 	jobs, err := c.q.extraction.InsertPlannedMergeJobs(ctx,
@@ -106,58 +132,18 @@ func (c *conn) planMerges(ctx context.Context) (int, error) {
 	return len(jobs), nil
 }
 
-// ensureSchedule writes a schedule that is not there, to run at first.
-func (c *conn) ensureSchedule(ctx context.Context, name string, first time.Time) error {
-	if err := c.q.schedule.InsertSchedule(ctx, name, stamp(first)); err != nil {
-		return fmt.Errorf("declare the periodic work of %s: %w", name, err)
-	}
-	return nil
-}
-
-// schedules returns every schedule the store holds.
-func (c *conn) schedules(ctx context.Context) ([]store.Schedule, error) {
-	rows, err := c.q.schedule.SelectSchedules(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read the periodic work: %w", err)
-	}
-	out := make([]store.Schedule, len(rows))
-	for i, r := range rows {
-		out[i] = scheduleFrom(r)
-	}
-	return out, nil
-}
-
-// planConsolidation writes the pass of every group that holds work, across
-// every partition, and returns the groups it read.
-func (c *conn) planConsolidation(ctx context.Context) ([]store.GroupRef, error) {
-	rows, err := c.q.extraction.SelectConsolidationWork(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read the groups that hold work to consolidate: %w", err)
-	}
-	return c.writeConsolidationJobs(ctx, rows)
-}
-
-// queueConsolidation writes the pass of every group of one partition that
-// holds work, of one scope of it where scope is set, and returns the groups it
-// read.
-func (c *conn) queueConsolidation(ctx context.Context, scope store.ScopeID) ([]store.ConsolidationGroup, error) {
+// queueConsolidation writes the pass of every group of one partition that holds
+// work, among the scopes given, and returns the groups it read.
+func (c *conn) queueConsolidation(ctx context.Context, scopes []store.Scope) ([]store.ConsolidationGroup, error) {
 	pid, err := c.partitionID(ctx)
+	if err != nil || pid == 0 {
+		return nil, err
+	}
+	held, err := scopesJSON(scopes)
 	if err != nil {
 		return nil, err
 	}
-	if pid == 0 {
-		return nil, fmt.Errorf("queue the passes of a partition: partition %q does not exist", c.partition)
-	}
-	if scope != 0 {
-		sc, err := c.scope(ctx, scope)
-		if err != nil {
-			return nil, err
-		}
-		if !sc.ConsolidationEnabled {
-			return nil, store.ErrScopeDisabled
-		}
-	}
-	rows, err := c.q.extraction.SelectPartitionConsolidationWork(ctx, pid, int64(scope))
+	rows, err := c.q.extraction.SelectPartitionConsolidationWork(ctx, held, pid)
 	if err != nil {
 		return nil, fmt.Errorf("read the groups that hold work to consolidate: %w", err)
 	}
@@ -181,7 +167,7 @@ func (c *conn) writeConsolidationJobs(ctx context.Context, rows []*models.Pendin
 	}
 	type group struct {
 		Partition int64  `json:"partition"`
-		Scope     int64  `json:"scope"`
+		Scope     string `json:"scope"`
 		Key       string `json:"key"`
 		Value     string `json:"value"`
 		Class     string `json:"class"`

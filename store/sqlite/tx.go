@@ -23,7 +23,7 @@ type readTx struct {
 
 // A systemTx reads and writes the records that sit beside the partitions: the
 // queue, the jobs that were abandoned, and the partitions themselves. It
-// belongs to no partition, so it holds no partition identity to resolve.
+// belongs to no partition, so it has no partition identity to resolve.
 type systemTx struct {
 	store.SystemWriteTx
 	*conn
@@ -44,9 +44,6 @@ type writeTx struct {
 	store.WriteTx
 	*conn
 }
-
-func (t *readTx) Scopes(ctx context.Context) ([]store.Scope, error)  { return t.conn.scopes(ctx) }
-func (t *writeTx) Scopes(ctx context.Context) ([]store.Scope, error) { return t.conn.scopes(ctx) }
 
 func (t *readTx) RecentChunks(ctx context.Context, id store.ConversationID, turns int, f store.RecallFilter) ([]store.ChunkCost, error) {
 	return t.conn.recentChunks(ctx, id, turns, f)
@@ -72,7 +69,7 @@ func (t *writeTx) Facts(ctx context.Context, ids []store.FactID) ([]store.Fact, 
 	return t.conn.facts(ctx, ids)
 }
 
-func (t *writeTx) PutFacts(ctx context.Context, scope store.ScopeID, facts []store.FactInput) ([]store.FactID, error) {
+func (t *writeTx) PutFacts(ctx context.Context, scope store.Scope, facts []store.FactInput) ([]store.FactID, error) {
 	return t.conn.putFacts(ctx, scope, facts)
 }
 
@@ -126,18 +123,6 @@ func (t *readTx) Degrees(ctx context.Context, ids []store.EntityID) (map[store.E
 
 func (t *writeTx) Degrees(ctx context.Context, ids []store.EntityID) (map[store.EntityID]int64, error) {
 	return t.conn.degrees(ctx, ids)
-}
-
-func (t *writeTx) CreateScope(ctx context.Context, s store.Scope) (store.ScopeID, error) {
-	return t.conn.createScope(ctx, s)
-}
-
-func (t *writeTx) UpdateScope(ctx context.Context, id store.ScopeID, u store.ScopeUpdate) error {
-	return t.conn.updateScope(ctx, id, u)
-}
-
-func (t *writeTx) DeleteScope(ctx context.Context, id store.ScopeID) error {
-	return t.conn.deleteScope(ctx, id)
 }
 
 func (t *writeTx) ClearScope(ctx context.Context, id store.ScopeID) error {
@@ -202,30 +187,6 @@ func (t *readTx) Chunks(ctx context.Context, id store.DocumentID, p store.ChunkS
 
 func (t *writeTx) Chunks(ctx context.Context, id store.DocumentID, p store.ChunkSearch) (page.Set[store.Chunk], error) {
 	return t.conn.chunksOf(ctx, id, p)
-}
-
-func (t *readTx) Scope(ctx context.Context, id store.ScopeID) (store.Scope, error) {
-	return t.conn.scope(ctx, id)
-}
-
-func (t *writeTx) Scope(ctx context.Context, id store.ScopeID) (store.Scope, error) {
-	return t.conn.scope(ctx, id)
-}
-
-func (t *readTx) ListScopes(ctx context.Context, p store.ScopeSearch) (page.Set[store.Scope], error) {
-	return t.conn.listScopes(ctx, p)
-}
-
-func (t *writeTx) ListScopes(ctx context.Context, p store.ScopeSearch) (page.Set[store.Scope], error) {
-	return t.conn.listScopes(ctx, p)
-}
-
-func (t *readTx) CountScopes(ctx context.Context, p store.ScopeSearch) (int, error) {
-	return t.conn.countScopes(ctx, p)
-}
-
-func (t *writeTx) CountScopes(ctx context.Context, p store.ScopeSearch) (int, error) {
-	return t.conn.countScopes(ctx, p)
 }
 
 func (t *readTx) SourceChunksBefore(ctx context.Context, id store.ChunkID, limit int) ([]store.SourceChunk, error) {
@@ -348,8 +309,8 @@ func (t *writeTx) CountJobs(ctx context.Context, s store.JobSet) (int, error) {
 	return t.conn.countJobs(ctx, s)
 }
 
-func (t *writeTx) BackfillScope(ctx context.Context, id store.ScopeID, after store.DocumentID) error {
-	return t.conn.backfillScope(ctx, id, after)
+func (t *writeTx) BackfillScope(ctx context.Context, s store.Scope, from time.Time) error {
+	return t.conn.backfillScope(ctx, s, from)
 }
 
 func (t *writeTx) RemovePending(ctx context.Context, chunks []store.ChunkID, scopes []store.ScopeID) error {
@@ -364,25 +325,13 @@ func (t *writeTx) RemoveConflicts(ctx context.Context, c []store.ExtractionConfl
 	return t.conn.removeConflicts(ctx, c)
 }
 
-func (t *systemTx) PlanExtraction(ctx context.Context, p store.ExtractionPlan) (int, error) {
-	return t.conn.planExtraction(ctx, p)
-}
-
-func (t *systemTx) PlanMerges(ctx context.Context) (int, error) {
-	return t.conn.planMerges(ctx)
-}
-
-func (t *writeTx) CreatePartition(ctx context.Context) error {
-	return t.conn.createPartition(ctx)
-}
-
 // partitionID returns the identity of the partition of this transaction, and
 // zero when the partition does not exist. A read never creates one.
 func (c *conn) partitionID(ctx context.Context) (int64, error) {
 	if c.id != 0 {
 		return c.id, nil
 	}
-	// A key that names no partition returns no rows, and the identity stays
+	// A key with no partition returns nothing, and the identity stays
 	// zero: a read never creates a partition.
 	found, err := c.q.partition.SelectPartitionByKey(ctx, string(c.partition))
 	if err != nil {
@@ -394,67 +343,29 @@ func (c *conn) partitionID(ctx context.Context) (int64, error) {
 	return c.id, nil
 }
 
-func (t *readTx) PartitionExists(ctx context.Context) (bool, error) {
-	return t.conn.partitionExists(ctx)
-}
-
-func (t *writeTx) PartitionExists(ctx context.Context) (bool, error) {
-	return t.conn.partitionExists(ctx)
-}
-
-// partitionExists reports whether the store holds the partition of this
-// transaction. It reads the identity, which creates nothing.
-func (c *conn) partitionExists(ctx context.Context) (bool, error) {
-	id, err := c.partitionID(ctx)
-	return id != 0, err
-}
-
 // requirePartition returns the identity of the partition of this transaction,
-// and [store.ErrNotFound] when the store holds no such partition. Every writer
-// reads it this way, because no write creates a partition.
+// and writes it when the store has none. Every writer reads it this way.
+//
+// A partition is a key and nothing else. The row that interns it is an
+// implementation of that key: it is written by the first write that names the
+// key, and no application declares one.
 func (c *conn) requirePartition(ctx context.Context) (int64, error) {
 	id, err := c.partitionID(ctx)
-	if err != nil {
-		return 0, err
+	if err != nil || id != 0 {
+		return id, err
 	}
-	if id == 0 {
-		return 0, store.ErrNotFound
-	}
-	return id, nil
-}
-
-// createPartition writes the partition of this transaction, and returns
-// [store.ErrPartitionExists] when the store already holds it. The insert
-// returns no row on a conflict, which is how it reports that it wrote nothing.
-// It writes no scope: a new partition holds none.
-func (c *conn) createPartition(ctx context.Context) error {
-	id, err := c.q.partition.InsertPartition(ctx, string(c.partition))
+	// The insert returns nothing when the store already has the key, which is
+	// how it reports that it wrote nothing. Another transaction wrote it first,
+	// and the identity it wrote is read here.
+	id, err = c.q.partition.InsertPartition(ctx, string(c.partition))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return store.ErrPartitionExists
+			return c.partitionID(ctx)
 		}
-		return fmt.Errorf("write partition: %w", err)
+		return 0, fmt.Errorf("write partition: %w", err)
 	}
 	c.id = id
-	return nil
-}
-
-func (c *conn) scopes(ctx context.Context) ([]store.Scope, error) {
-	id, err := c.partitionID(ctx)
-	if err != nil || id == 0 {
-		return nil, err
-	}
-	rows, err := c.q.scope.SelectScopes(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("read scopes: %w", err)
-	}
-	out := make([]store.Scope, len(rows))
-	for i, r := range rows {
-		if out[i], err = scopeFrom(r); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	return id, nil
 }
 
 func (t *readTx) UnconsolidatedFacts(ctx context.Context, g store.ConsolidationGroup, after, watermark store.FactID, limit int, f store.EmbeddingFormat) ([]store.UnconsolidatedFact, error) {
@@ -465,8 +376,16 @@ func (t *writeTx) UnconsolidatedFacts(ctx context.Context, g store.Consolidation
 	return t.conn.unconsolidatedFacts(ctx, g, after, watermark, limit, f)
 }
 
-func (t *writeTx) QueueConsolidation(ctx context.Context, scope store.ScopeID) ([]store.ConsolidationGroup, error) {
-	return t.conn.queueConsolidation(ctx, scope)
+func (t *writeTx) QueueConsolidation(ctx context.Context, scopes []store.Scope) ([]store.ConsolidationGroup, error) {
+	return t.conn.queueConsolidation(ctx, scopes)
+}
+
+func (t *writeTx) PlanExtraction(ctx context.Context, p store.ExtractionPlan, scopes []store.Scope) (int, error) {
+	return t.conn.planExtraction(ctx, p, scopes)
+}
+
+func (t *writeTx) PlanMerges(ctx context.Context, scopes []store.Scope) (int, error) {
+	return t.conn.planMerges(ctx, scopes)
 }
 
 func (t *readTx) HighestFact(ctx context.Context, scope store.ScopeID) (store.FactID, error) {
@@ -519,18 +438,6 @@ func (t *readTx) Embeddings(ctx context.Context, f store.EmbeddingFormat, refs [
 
 func (t *writeTx) Embeddings(ctx context.Context, f store.EmbeddingFormat, refs []store.RecordRef) (map[store.RecordRef]store.Embedding, error) {
 	return t.conn.embeddings(ctx, f, refs)
-}
-
-func (t *systemTx) PlanConsolidation(ctx context.Context) ([]store.GroupRef, error) {
-	return t.conn.planConsolidation(ctx)
-}
-
-func (t *systemTx) Schedules(ctx context.Context) ([]store.Schedule, error) {
-	return t.conn.schedules(ctx)
-}
-
-func (t *systemTx) EnsureSchedule(ctx context.Context, name string, first time.Time) error {
-	return t.conn.ensureSchedule(ctx, name, first)
 }
 
 func (t *systemTx) RecordsWithoutEmbedding(ctx context.Context, kind store.RecordType, f store.EmbeddingFormat, after int64, limit int) ([]store.RecordText, error) {

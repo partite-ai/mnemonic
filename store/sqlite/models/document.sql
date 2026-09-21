@@ -122,8 +122,3 @@ WHERE d.partition_id = :partition_id
 DELETE FROM documents
 WHERE partition_id = :partition_id
   AND id IN (SELECT document_id FROM document_tags WHERE key = :key AND value = :value);
-
--- name: SelectLatestDocumentID
--- The highest document identity in a partition. A partition that holds no
--- document gives zero.
-SELECT coalesce(max(id), 0) AS latest FROM documents WHERE partition_id = :partition_id;

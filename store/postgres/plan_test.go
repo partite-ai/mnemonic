@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,9 +20,9 @@ var everything = store.ExtractionPlan{Chunks: 1000, Tokens: 1_000_000}
 func plan(t *testing.T, s *Store, p store.ExtractionPlan) int {
 	t.Helper()
 	var planned int
-	if err := s.WriteSystem(t.Context(), func(ctx context.Context, tx store.SystemWriteTx) error {
+	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
-		planned, err = tx.PlanExtraction(ctx, p)
+		planned, err = tx.PlanExtraction(ctx, p, storeScopesOf("tenant"))
 		return err
 	}); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
@@ -41,7 +42,7 @@ func plannedJobs(t *testing.T, s *Store, typ store.JobType) []plannedJob {
 	var out []plannedJob
 	if err := s.Read(t.Context(), "tenant", func(ctx context.Context, tx store.ReadTx) error {
 		for row, err := range tx.(*readTx).conn.Query(ctx,
-			`SELECT subject_id, payload FROM jobs WHERE type = $1 ORDER BY id`, string(typ)) {
+			`SELECT subject_id::bigint, payload FROM jobs WHERE type = $1 ORDER BY id`, string(typ)) {
 			if err != nil {
 				return err
 			}
@@ -81,11 +82,38 @@ func ingestAt(t *testing.T, e *mnemonic.Engine, s *Store, d mnemonic.DocumentInp
 	if err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
+	fanOut(t, s)
 	var out []store.ChunkID
 	for _, c := range chunksOfDocument(t, s, store.DocumentID(id)) {
 		out = append(out, c.ID)
 	}
 	return out
+}
+
+// fanOut matches the documents that no planning run has read against the scopes
+// the test declared, and marks them read. It is the first half of a planning
+// run: it leaves the chunks waiting and packs no batch, so a test can take a
+// chunk out of the set before the batches are cut.
+func fanOut(t *testing.T, s *Store) {
+	t.Helper()
+	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
+		c := tx.(*writeTx).conn
+		pid, err := c.partitionID(ctx)
+		if err != nil {
+			return err
+		}
+		held, err := scopesJSON(storeScopesOf("tenant"))
+		if err != nil {
+			return err
+		}
+		if err := c.q.extraction.InsertPlannedPendingExtraction(ctx, held, pid,
+			stamp(time.Now())); err != nil {
+			return err
+		}
+		return c.q.extraction.MarkDocumentsExtracted(ctx, pid)
+	}); err != nil {
+		t.Fatalf("fan a document out to its scopes: %v", err)
+	}
 }
 
 // read takes a chunk out of the pending set, the way a batch that read it
@@ -122,9 +150,9 @@ func TestAPlannedBatchHoldsItsChunksInTheOrderTheyWereSaid(t *testing.T) {
 	if held[0].subject != int64(first[0]) {
 		t.Errorf("the subject of the job is %d, want the first chunk %d", held[0].subject, first[0])
 	}
-	all := allScope(t, e)
+	all := allScope(t, "tenant")
 	if !slices.Equal(payload.Scopes, []store.ScopeID{store.ScopeID(all.ID)}) {
-		t.Errorf("the batch reads the scopes %v, want the unsliced scope %d", payload.Scopes, all.ID)
+		t.Errorf("the batch reads the scopes %v, want the unsliced scope %s", payload.Scopes, all.ID)
 	}
 	if got := count(t, s, `SELECT count(*) FROM pending_extraction WHERE job_id IS NULL OR batch_key IS NOT NULL`); got != 0 {
 		t.Errorf("%d rows are free or still hold the key of a batch, want each held and no key left", got)
@@ -220,43 +248,41 @@ func TestScopesShareABatchWhereTheyHoldTheSameInstructionsAndVocabulary(t *testi
 
 	for _, c := range []struct {
 		name       string
-		user, team mnemonic.ScopeCreateInput
+		user, team mnemonic.Scope
 		want       int
 	}{
 		{"no vocabulary and the same instructions",
-			mnemonic.ScopeCreateInput{}, mnemonic.ScopeCreateInput{}, 1},
+			mnemonic.Scope{}, mnemonic.Scope{}, 1},
 		{"one vocabulary between them",
-			mnemonic.ScopeCreateInput{Labels: topic}, mnemonic.ScopeCreateInput{}, 2},
+			mnemonic.Scope{Labels: topic}, mnemonic.Scope{}, 2},
 		{"the same vocabulary",
-			mnemonic.ScopeCreateInput{Labels: topic}, mnemonic.ScopeCreateInput{Labels: topic}, 1},
+			mnemonic.Scope{Labels: topic}, mnemonic.Scope{Labels: topic}, 1},
 		{"different vocabularies",
-			mnemonic.ScopeCreateInput{Labels: topic}, mnemonic.ScopeCreateInput{Labels: mood}, 2},
+			mnemonic.Scope{Labels: topic}, mnemonic.Scope{Labels: mood}, 2},
 		{"the same vocabulary but different instructions",
-			mnemonic.ScopeCreateInput{Labels: topic, ExtractionInstructions: "note the deadlines"},
-			mnemonic.ScopeCreateInput{Labels: topic}, 2},
+			mnemonic.Scope{Labels: topic, ExtractionInstructions: "note the deadlines"},
+			mnemonic.Scope{Labels: topic}, 2},
 		// A call is one request to one model, so two scopes that ask for
 		// different models ask for different calls.
 		{"the same instructions but different models",
-			mnemonic.ScopeCreateInput{ExtractionModel: "fast"},
-			mnemonic.ScopeCreateInput{ExtractionModel: "careful"}, 2},
+			mnemonic.Scope{ExtractionModel: "fast"},
+			mnemonic.Scope{ExtractionModel: "careful"}, 2},
 		{"the same instructions and the same model",
-			mnemonic.ScopeCreateInput{ExtractionModel: "fast"},
-			mnemonic.ScopeCreateInput{ExtractionModel: "fast"}, 1},
+			mnemonic.Scope{ExtractionModel: "fast"},
+			mnemonic.Scope{ExtractionModel: "fast"}, 1},
 		{"one model id between them",
-			mnemonic.ScopeCreateInput{ExtractionModel: "fast"},
-			mnemonic.ScopeCreateInput{}, 2},
+			mnemonic.Scope{ExtractionModel: "fast"},
+			mnemonic.Scope{}, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := open(t)
 			e, _, _ := batching(t, s, &reader{})
-			c.user.Key, c.user.Name = "user", "The user"
-			c.team.Key, c.team.Name = "team", "The team"
-			for _, in := range []mnemonic.ScopeCreateInput{c.user, c.team} {
-				if _, err := e.CreateScope(t.Context(), "tenant", in); err != nil {
-					t.Fatalf("CreateScope() = %v", err)
-				}
-			}
-			switchScope(t, e, allScope(t, e).ID, false)
+			c.user.Key, c.team.Key = "user", "team"
+			// The unsliced scope of the partition is left out, so the batches
+			// are the ones these two scopes ask for.
+			forgetScopes()
+			declareScope(t, "tenant", c.user)
+			declareScope(t, "tenant", c.team)
 			ingestAt(t, e, s, mnemonic.DocumentInput{Tags: []mnemonic.Tag{
 				{Key: "user", Value: "bob"}, {Key: "team", Value: "eng"},
 			}}, "Bob ships the release.")
@@ -323,21 +349,22 @@ func TestOnePlanningRunWritesEveryBatchOfTheSet(t *testing.T) {
 }
 
 // A batch whose key a job holds already, such as a failed job that was put back
-// in the queue, writes no second job: its chunks are held by the job that is
+// in the queue, does not write a second job: its chunks are held by the job that is
 // there.
 func TestAPlannedBatchWhoseKeyAJobHoldsIsHeldByThatJob(t *testing.T) {
 	s := open(t)
 	e, _, _ := batching(t, s, &reader{})
 	chunks := ingestAt(t, e, s, mnemonic.DocumentInput{}, "Bob moved to Lisbon.")
-	all := allScope(t, e)
+	all := allScope(t, "tenant")
 
 	var job int64
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		for row, err := range tx.(*writeTx).conn.Query(ctx, `
 			INSERT INTO jobs (partition_id, type, subject_type, subject_id, run_after, created_at, unique_key)
-			SELECT id, 'extract', 'chunk', $1, $2, $3, 'extract:' || $4::bigint || ':' || $5::bigint FROM partitions
+			SELECT id, 'extract', 'chunk', $1, $2, $3, 'extract:' || $4 || ':' || $5 FROM partitions
 			RETURNING id`,
-			int64(chunks[0]), stamp(time.Now()), stamp(time.Now()), int64(chunks[0]), int64(all.ID)) {
+			strconv.FormatInt(int64(chunks[0]), 10), stamp(time.Now()), stamp(time.Now()),
+			strconv.FormatInt(int64(chunks[0]), 10), string(all.ID)) {
 			if err != nil {
 				return err
 			}
@@ -366,7 +393,7 @@ func TestPlanningPutsTheConflictsOfOneConversationInOneMergeCall(t *testing.T) {
 	e, _, _ := batching(t, s, &reader{})
 	chat := ingestAt(t, e, s, mnemonic.DocumentInput{Conversation: "chat", Sequence: 1}, "Bob moved to Lisbon.")
 	other := ingestAt(t, e, s, mnemonic.DocumentInput{Conversation: "other", Sequence: 1}, "Jane moved to Porto.")
-	all := store.ScopeID(allScope(t, e).ID)
+	all := store.ScopeID(allScope(t, "tenant").ID)
 	for _, c := range []store.ChunkID{chat[0], other[0]} {
 		read(t, s, c)
 	}
@@ -374,7 +401,7 @@ func TestPlanningPutsTheConflictsOfOneConversationInOneMergeCall(t *testing.T) {
 	fact := func(text string) store.FactInput {
 		return store.FactInput{
 			Text: text, Class: store.ClassWorld, Origin: store.OriginInferred,
-			ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4,
+			ObservedAt: time.Now(), Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}}, Tokens: 4,
 		}
 	}
 	var facts []store.FactID
@@ -382,7 +409,7 @@ func TestPlanningPutsTheConflictsOfOneConversationInOneMergeCall(t *testing.T) {
 		var err error
 		in := []store.FactInput{fact("Bob moved"), fact("Bob lives in Lisbon"), fact("Jane moved")}
 		in[0].Chunk, in[1].Chunk, in[2].Chunk = chat[0], chat[0], other[0]
-		if facts, err = tx.PutFacts(ctx, all, in); err != nil {
+		if facts, err = tx.PutFacts(ctx, scopeNamed(all), in); err != nil {
 			return err
 		}
 		return tx.WriteConflicts(ctx, []store.ExtractionConflict{
@@ -397,9 +424,9 @@ func TestPlanningPutsTheConflictsOfOneConversationInOneMergeCall(t *testing.T) {
 	merges := func() int {
 		t.Helper()
 		var planned int
-		if err := s.WriteSystem(t.Context(), func(ctx context.Context, tx store.SystemWriteTx) error {
+		if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 			var err error
-			planned, err = tx.PlanMerges(ctx)
+			planned, err = tx.PlanMerges(ctx, storeScopesOf("tenant"))
 			return err
 		}); err != nil {
 			t.Fatalf("PlanMerges() = %v", err)

@@ -1,7 +1,7 @@
 // Package sqlite holds the SQLite store for mnemonic.
 //
 // It is the reference provider. An application that runs SQLite supplies the
-// path of a file and needs nothing else: the store creates its schema, keeps
+// uri of a database and needs nothing else: the store creates its schema, keeps
 // it up to date, and serves every read and write that mnemonic makes.
 //
 // SQLite takes one writer at a time, so mnemonic embeds a model, computes an
@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io/fs"
 	"iter"
+	"sync"
 	"time"
 
 	"github.com/partite-ai/modelg"
@@ -39,12 +40,12 @@ var _ store.Store = (*Store)(nil)
 const DefaultPoolSize = 8
 
 // DefaultQueryTerms is how many words of a query the search over words keeps
-// when the application names no other number. It keeps the ones that fewest
+// unless the application sets another number. It keeps the ones that fewest
 // records hold.
 const DefaultQueryTerms = 16
 
 // DefaultCommonTerm is the share of the records a word is in before a search
-// leaves it out, when the application names no other share.
+// leaves it out, unless the application sets another share.
 //
 // A word that most records hold separates none of them. It matches nearly
 // everything, so it costs the search time and moves its order towards whatever
@@ -61,7 +62,7 @@ const DefaultCommonTerm = 0.4
 const DefaultBusyTimeout = 10 * time.Second
 
 // DefaultPageSize is how many records a page of a list holds when the search
-// names no limit. A list reads one page into memory, so a search with no limit
+// has no limit. A list reads one page into memory, so a search with no limit
 // still reads a bounded number of records.
 const DefaultPageSize = 50
 
@@ -80,6 +81,12 @@ type Store struct {
 
 	// tok splits a query into the terms that the indexes hold.
 	tok *tokenizer
+
+	// claimants counts the claimants this store has opened and not closed.
+	// [Store.ReleaseAllClaims] reads it: freeing every claim while one of them
+	// works would take that work from it.
+	claimantsMu sync.Mutex
+	claimants   int
 }
 
 // An Option changes how a store opens.
@@ -133,11 +140,18 @@ func WithCommonTerms(share float64) Option {
 	return func(o *options) { o.commonTerm = share }
 }
 
-// Open returns a store over the database at path, creating the file and its
+// Open returns a store over the database that uri names, creating it and its
 // schema if they are absent and bringing an older schema up to date.
 //
+// The uri is what sqlitex.NewPool reads, passed through as it is given: the
+// path of a file, or a URI that names one with parameters after it, such as
+// "file:memory.db?_txlock=immediate". A database that lives in memory is named
+// "file::memory:?cache=shared" or "file:<name>?mode=memory&cache=shared"; a
+// plain ":memory:" is refused, because a store holds a pool of connections and
+// each of them would open a database of its own.
+//
 // The store runs in WAL mode, so a read runs while a write runs.
-func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
+func Open(ctx context.Context, uri string, opts ...Option) (*Store, error) {
 	o := options{
 		poolSize:    DefaultPoolSize,
 		busy:        DefaultBusyTimeout,
@@ -151,10 +165,19 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	if err := registerPadName(); err != nil {
 		return nil, err
 	}
-	if err := migrate(ctx, path); err != nil {
+	// The migrations run on a handle of their own, which stays open until the
+	// pool is up. A database that lives in memory is destroyed when the last
+	// connection to it closes, so a handle closed before the pool opened would
+	// leave the pool an empty database.
+	held, err := sql.Open("sqlite", uri)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite for migration: %w", err)
+	}
+	defer held.Close()
+	if err := migrate(ctx, held); err != nil {
 		return nil, err
 	}
-	pool, err := sqlitex.NewPool("file:"+path, sqlitex.PoolOptions{
+	pool, err := sqlitex.NewPool(uri, sqlitex.PoolOptions{
 		PoolSize: o.poolSize,
 		PrepareConn: func(conn *sqlite.Conn) error {
 			if err := addPadName(conn); err != nil {
@@ -195,15 +218,12 @@ func (s *Store) Close() error {
 	return errors.Join(s.tok.Close(), s.pool.Close())
 }
 
-// migrate brings the schema up to date on a connection of its own. Migrations
-// run one time when the store opens, before it takes its pool.
-func migrate(ctx context.Context, path string) error {
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		return fmt.Errorf("open sqlite for migration: %w", err)
-	}
-	defer db.Close()
-
+// migrate brings the schema up to date on the handle given. Migrations run one
+// time when the store opens, before it takes its pool.
+//
+// The handle reads the same uri that the pool does. The two drivers take the
+// same forms and each passes over the parameters of the other.
+func migrate(ctx context.Context, db *sql.DB) error {
 	// WAL stays with the file, so this is set one time.
 	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL;"); err != nil {
 		return fmt.Errorf("set wal mode: %w", err)
@@ -280,7 +300,6 @@ func (s *Store) run(ctx context.Context, p store.Partition, readOnly bool, fn fu
 		document:         models.NewDocumentQueries(c),
 		chunk:            models.NewChunkQueries(c),
 		job:              models.NewJobQueries(c),
-		scope:            models.NewScopeQueries(c),
 		partition:        models.NewPartitionQueries(c),
 		claimant:         models.NewClaimantQueries(c),
 		failedJob:        models.NewFailedJobQueries(c),
@@ -291,7 +310,6 @@ func (s *Store) run(ctx context.Context, p store.Partition, readOnly bool, fn fu
 		memorySearch:     models.NewMemorySearchQueries(c),
 		entity:           models.NewEntityQueries(c),
 		extraction:       models.NewExtractionQueries(c),
-		schedule:         models.NewScheduleQueries(c),
 		consolidationRun: models.NewConsolidationRunQueries(c),
 		extractionRun:    models.NewExtractionRunQueries(c),
 	}
@@ -347,7 +365,6 @@ type queries struct {
 	document         models.DocumentQueries
 	chunk            models.ChunkQueries
 	job              models.JobQueries
-	scope            models.ScopeQueries
 	partition        models.PartitionQueries
 	claimant         models.ClaimantQueries
 	failedJob        models.FailedJobQueries
@@ -358,7 +375,6 @@ type queries struct {
 	memorySearch     models.MemorySearchQueries
 	entity           models.EntityQueries
 	extraction       models.ExtractionQueries
-	schedule         models.ScheduleQueries
 	consolidationRun models.ConsolidationRunQueries
 	extractionRun    models.ExtractionRunQueries
 }

@@ -62,14 +62,12 @@ type DocumentInput struct {
 // Ingest adds a document to a partition and returns its identity.
 //
 // The call writes the document and its chunks, so a working memory read sees
-// the new turn as soon as it returns. The facts of that document arrive later
-// and the observations later still, because mnemonic distills content on the
-// worker pool.
+// the new turn as soon as it returns. An ingest does no fan-out: it does not read
+// scopes and queues nothing. [Engine.PlanExtract] reads the documents an ingest
+// wrote and queues the work that distills them.
 //
-// It returns [ErrNotFound] when the partition does not exist, because
-// [Engine.CreatePartition] is what writes one, and [ErrDuplicateExternalID]
-// when another document in the partition already holds the external
-// identity.
+// It returns [ErrDuplicateExternalID] when another document in the partition
+// already has that external ID.
 func (m *Engine) Ingest(ctx context.Context, p Partition, d DocumentInput, content io.Reader) (DocumentID, error) {
 	if d.Time.IsZero() {
 		d.Time = time.Now()
@@ -107,7 +105,7 @@ func (m *Engine) Ingest(ctx context.Context, p Partition, d DocumentInput, conte
 // job when the indexing of the document asks for one.
 //
 // The job is not ordered: embedding reads one chunk and says nothing about
-// another. Extraction is no job of a chunk: the store puts the chunk in the
+// another. Extraction is not a chunk's job: the store puts the chunk in the
 // pending set for each scope that selects its document, and a planner packs
 // that set into batches.
 func (d DocumentInput) work() []store.ChunkJob {
@@ -171,6 +169,18 @@ func storeTags(tags []Tag) []store.Tag {
 	out := make([]store.Tag, len(tags))
 	for i, t := range tags {
 		out[i] = store.Tag{Key: t.Key, Value: t.Value}
+	}
+	return out
+}
+
+// storeMatches turns the tag matches of a recall into what the store reads.
+func storeMatches(matches []TagMatch) []store.TagMatch {
+	if matches == nil {
+		return nil
+	}
+	out := make([]store.TagMatch, len(matches))
+	for i, m := range matches {
+		out[i] = store.TagMatch{Key: m.Key, Values: m.Values}
 	}
 	return out
 }

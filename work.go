@@ -13,12 +13,13 @@ import (
 	"github.com/partite-ai/mnemonic/store"
 )
 
-// DefaultWorkers is the number of pieces of work an engine runs at one time.
-const DefaultWorkers = 4
-
-// workPollInterval is how long the dispatcher of an engine waits before it asks
-// for work again, once it has found none.
-const workPollInterval = 2 * time.Second
+// DefaultEmbedRequests is how many embedding requests an engine keeps in flight
+// for one partition. A batcher gathers the texts that arrive together into one
+// request, and this bounds how many of those requests run at a time.
+//
+// It is not a count of workers. An engine runs no work of its own; how much
+// runs at a time is up to the application.
+const DefaultEmbedRequests = 4
 
 // A WorkType names a kind of work that an engine runs.
 type WorkType string
@@ -41,36 +42,16 @@ const (
 	// The planning below queues it, and an engine runs it only when
 	// [WithModelProvider] gave it a model provider.
 	WorkTypeConsolidate WorkType = "consolidate"
-
-	// WorkTypePlanExtraction packs the chunks that wait for extraction into
-	// batches and writes the work that reads each one. It also turns the
-	// conflicts that are ready into merge work.
-	//
-	// It is periodic work: a schedule says when it runs, and one process runs
-	// it at a time. It calls no model, so every process can run it, and
-	// [Engine.PlanExtraction] is the same work on demand.
-	WorkTypePlanExtraction WorkType = "plan_extraction"
-
-	// WorkTypePlanConsolidation finds the scopes that hold a fact no pass has read
-	// and queues one pass for each. It is periodic work, and it calls no
-	// model. [Engine.PlanConsolidation] is the same work on demand.
-	WorkTypePlanConsolidation WorkType = "plan_consolidation"
 )
-
-// periodic reports whether a kind of work runs on a schedule rather than from
-// the queue.
-func (t WorkType) periodic() bool {
-	return t == WorkTypePlanExtraction || t == WorkTypePlanConsolidation
-}
 
 // requeueable reports whether work that is abandoned for this failure goes to
 // the failed list, where an application can put it back in the queue. Work
 // that does not is removed from the queue, and the store brings it back.
 //
-// A consolidation pass never does. It holds no records: the facts and the
+// A consolidation pass never does. It has no records: the facts and the
 // observations it reads stay in the store whatever becomes of its job, so the
-// next sweep queues a pass over the group again, and a pass put back by hand
-// would be a second one.
+// next planning run queues a pass over the group again, and a pass put back by
+// hand would be a second one.
 //
 // [WorkTypeExtract] and [WorkTypeMergeFacts] do when a model refused them, and
 // at no other time. Work a model refused takes its records out of the set it
@@ -91,8 +72,8 @@ func (f WorkFailure) requeueable() bool {
 	return true
 }
 
-// A WorkFilter narrows what a dispatcher takes. Its zero value takes every kind
-// of work the engine can run, from every partition.
+// A WorkFilter narrows what a call for work takes. Its zero value accepts every
+// kind of work, from every partition.
 type WorkFilter struct {
 	// Types are the kinds of work to take. An empty Types takes every kind the
 	// engine can run, and a kind the engine cannot run is taken by no filter.
@@ -103,7 +84,7 @@ type WorkFilter struct {
 	Partitions []Partition
 }
 
-// runs reports whether a filter takes work of one kind. A filter that names no
+// runs reports whether a filter takes work of one kind. A filter that has no
 // kind takes every kind.
 func (f WorkFilter) runs(t WorkType) bool {
 	if len(f.Types) == 0 {
@@ -126,13 +107,11 @@ func (f WorkFilter) toStore() store.ClaimFilter {
 // A WorkFailure is a piece of work that did not finish, and why.
 type WorkFailure struct {
 	// Type is the kind of work, and Partition is the partition it belongs to.
-	// Periodic work belongs to no partition, and its Partition is empty.
 	Type      WorkType
 	Partition Partition
 
 	// Attempts is the count of times this work was returned to the queue
-	// before now. For periodic work it is the count of runs before this one
-	// that failed in a row.
+	// before now.
 	Attempts int
 
 	// Refused is true when a model or its provider would not accept the
@@ -162,24 +141,18 @@ func RetryAfter(d time.Duration) WorkAction { return WorkAction{after: d} }
 // times it runs belongs here.
 //
 // Work that the store brings back is not kept. A consolidation pass is never
-// kept: its facts and its observations stay in the store, so the next sweep
-// queues the pass again while its group holds work. Extraction and the merge
-// that follows it are kept only when a model refused them. On any other
+// kept: its facts and its observations stay in the store, so the next planning
+// run queues the pass again while its group holds work. Extraction and the
+// merge that follows it are kept only when a model refused them. On any other
 // failure their records return to the set they were planned from, and a
 // planner writes the work again.
-//
-// Periodic work is never abandoned. Its schedule is what runs it, and without
-// the schedule no planning would run again, so an abandon makes it wait for
-// its next tick.
 func AbandonWork() WorkAction { return WorkAction{abandon: true} }
 
 // A WorkFailurePolicy decides what becomes of work that did not finish.
 //
-// Mnemonic calls it for every failure and does what it returns, for queued work
-// and for a run of periodic work alike. [AbandonWork] gives the one exception:
-// periodic work is never abandoned. An application that replaces it takes on
-// both the decision and the reporting: the policy mnemonic supplies also writes
-// a line to [slog.Default].
+// Mnemonic calls it for every failure and does what it returns. An application
+// that replaces it takes on both the decision and the reporting: the policy
+// mnemonic supplies also writes a line to [slog.Default].
 type WorkFailurePolicy func(ctx context.Context, f WorkFailure) WorkAction
 
 // defaultWorkFailurePolicy sets aside what a model refused, waits a minute for
@@ -209,38 +182,6 @@ func backoff(attempts int) time.Duration {
 	return min(wait, maxRetryWait)
 }
 
-// A WorkQueue hands out the work that is waiting.
-type WorkQueue interface {
-	// TakeWork takes up to n pieces of work that match the filter. It returns
-	// fewer when fewer are waiting, and none when nothing is. A call that
-	// returns an error takes nothing.
-	//
-	// It takes only the kinds of work this engine can run: the kinds it holds
-	// a provider for, and the planning whose schedule it runs. Work of any
-	// other kind stays in the queue for a process that can run it, and no
-	// failure policy delays it.
-	//
-	// Work that is taken is held by this engine until it runs or the engine
-	// closes, so a dispatcher should ask for no more than it can run.
-	//
-	// It returns [ErrClosed] once the engine is closing. A dispatcher then
-	// takes no more work, runs or releases the work it holds, and returns.
-	TakeWork(ctx context.Context, n int, f WorkFilter) ([]WorkItem, error)
-}
-
-// A WorkDispatcher runs the work of an engine. It takes work from the queue,
-// runs it, and returns when [WorkQueue.TakeWork] returns [ErrClosed] or when ctx
-// ends.
-//
-// [Engine.Close] waits for it to return. A graceful close ends ctx only after
-// the work the dispatcher took has run, so a dispatcher that returns on
-// [ErrClosed] waits for its work first.
-//
-// An engine supplies one that runs a number of pieces of work at a time.
-// [WithWorkDispatcher] replaces it, which is how an application decides where
-// its background work runs and what it runs there.
-type WorkDispatcher func(ctx context.Context, q WorkQueue)
-
 // How long work waits before a claimant takes it again.
 const (
 	// retryUnready is for work that this process cannot run at all, such as
@@ -263,18 +204,16 @@ type WorkItem struct {
 	engine *Engine
 	claim  store.Claimant
 
-	// job is the work the queue holds, and schedule is the periodic work.
-	// One of the two is set.
-	job      store.Job
-	schedule store.Schedule
+	// job is the work the queue holds.
+	job store.Job
 
-	// held counts this work among the work of the queue that a dispatcher
-	// holds, and settle marks it done one time when it runs or is released.
+	// held counts this work among what the engine has handed out. settle marks
+	// it done once, when it runs or is released.
 	held   *sync.WaitGroup
 	settle *sync.Once
 }
 
-// finish marks this work as no longer held by a dispatcher.
+// finish marks this work as no longer held by the engine.
 func (w WorkItem) finish() {
 	if w.settle != nil {
 		w.settle.Do(w.held.Done)
@@ -295,7 +234,12 @@ func (w WorkItem) finish() {
 // A close that does not wait for the work ends it, and Run then returns nil:
 // the close released the claim, and the work waits in the queue for the next
 // claim.
-func (w WorkItem) Run(ctx context.Context) error {
+//
+// Call this outside a transaction of your own. Extraction and consolidation
+// read on several goroutines at once, and a store transaction is safe for one
+// goroutine, so a store that joins the transaction of its application would be
+// written on from several goroutines at once here.
+func (w WorkItem) Run(ctx context.Context, scopes []Scope) error {
 	defer w.finish()
 	if w.engine.aborted() {
 		return nil
@@ -303,7 +247,11 @@ func (w WorkItem) Run(ctx context.Context) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	defer context.AfterFunc(w.engine.aborting, stop)()
-	err := w.run(ctx)
+	held, err := storeScopes(scopes)
+	if err != nil {
+		return err
+	}
+	err = w.run(ctx, held)
 	if w.engine.aborted() {
 		return nil
 	}
@@ -311,18 +259,16 @@ func (w WorkItem) Run(ctx context.Context) error {
 }
 
 // run does the work of its type.
-func (w WorkItem) run(ctx context.Context) error {
+func (w WorkItem) run(ctx context.Context, scopes []store.Scope) error {
 	switch w.Type {
 	case WorkTypeEmbed:
 		return w.engine.embed(ctx, w)
 	case WorkTypeExtract:
-		return w.engine.extractWork(ctx, w)
+		return w.engine.extractWork(ctx, w, scopes)
 	case WorkTypeMergeFacts:
-		return w.engine.mergeWork(ctx, w)
+		return w.engine.mergeWork(ctx, w, scopes)
 	case WorkTypeConsolidate:
-		return w.engine.consolidateWork(ctx, w)
-	case WorkTypePlanExtraction, WorkTypePlanConsolidation:
-		return w.engine.sweep(ctx, w)
+		return w.engine.consolidateWork(ctx, w, scopes)
 	default:
 		return w.failed(ctx, WorkFailure{
 			Unready: true,
@@ -348,7 +294,7 @@ func (w WorkItem) failed(ctx context.Context, f WorkFailure) error {
 	switch action := w.engine.policy(ctx, f); {
 	case action.abandon && !f.requeueable():
 		// Nothing would put this work back in the queue, and the store brings
-		// it back, so the failed list holds no copy of it.
+		// it back, so the failed list has no copy of it.
 		return w.claim.Done(ctx, w.job, func(context.Context, store.WriteTx) error { return nil })
 	case action.abandon:
 		return w.claim.Abandon(ctx, w.job, f.Err.Error())
@@ -357,27 +303,23 @@ func (w WorkItem) failed(ctx context.Context, f WorkFailure) error {
 	}
 }
 
-// Release gives work back to the queue without running it. A dispatcher that
-// stops calls it for the work it holds and has not run.
+// Release gives work back to the queue without running it. A loop that stops
+// calls it for the work it holds and has not run.
 //
-// Nothing ran, so nothing is recorded: a job keeps its attempts and its last
-// failure, and periodic work stays due. The next claim takes either as it was.
+// Nothing ran, so nothing is recorded: the job keeps its attempts and its last
+// failure, and the next claim takes it as it was.
 func (w WorkItem) Release(ctx context.Context) error {
 	defer w.finish()
 	if w.engine.aborted() {
 		// The close released the claim already.
 		return nil
 	}
-	if w.Type.periodic() {
-		return w.claim.ReleaseSchedule(ctx, w.schedule)
-	}
 	return w.claim.Release(ctx, w.job)
 }
 
 // runnable returns the kinds of work this engine can run: the kinds it holds a
-// provider for, and the planning whose schedule it runs. One model provider
-// serves every call to a model, so an engine that holds one runs every kind of
-// work that calls one.
+// provider for. One model provider serves every call to a model, so an engine
+// that holds one runs every kind of work that calls one.
 func (q *workQueue) runnable() []WorkType {
 	var out []WorkType
 	if q.engine.models != nil {
@@ -390,21 +332,11 @@ func (q *workQueue) runnable() []WorkType {
 	if q.engine.models != nil {
 		out = append(out, WorkTypeConsolidate)
 	}
-	// The planning of work calls no model, so a process runs it whatever
-	// providers it holds, and the batches it writes are claimed by the
-	// processes that can read them. A process whose schedules are off runs
-	// neither, because the application drives them itself.
-	if q.engine.extractSweep.Every > 0 {
-		out = append(out, WorkTypePlanExtraction)
-	}
-	if q.engine.consolidateSweep.Every > 0 {
-		out = append(out, WorkTypePlanConsolidation)
-	}
 	return out
 }
 
-// workQueue is the engine's own WorkQueue. It opens a claimant the first time
-// it is asked for work, so an engine whose dispatcher takes none opens none.
+// workQueue holds the claim of an engine. It opens a claimant the first time it
+// is asked for work, so an engine that is never asked opens none.
 type workQueue struct {
 	engine *Engine
 
@@ -414,7 +346,7 @@ type workQueue struct {
 	claim  store.Claimant
 	closed bool
 
-	// held counts the work that a dispatcher took and has not run or released.
+	// held counts the work that a caller took and has not run or released.
 	held sync.WaitGroup
 }
 
@@ -422,16 +354,6 @@ type workQueue struct {
 // caller holds mu.
 func (q *workQueue) claimant(ctx context.Context) (store.Claimant, error) {
 	if q.claim == nil {
-		// A process declares the periodic work it runs the first time it asks
-		// for work, so a process that reads and writes and runs none of it
-		// writes no schedule.
-		//
-		// The schedules are written before the claimant opens. An open
-		// claimant owns the queue, so one that opened ahead of a declare that
-		// failed would own it with no process to run its work.
-		if err := q.engine.declareSchedules(ctx); err != nil {
-			return nil, err
-		}
 		c, err := q.engine.store.Claimant(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("open claimant: %w", err)
@@ -461,7 +383,29 @@ func (q *workQueue) close(ctx context.Context) error {
 	return claim.Close(ctx)
 }
 
-func (q *workQueue) TakeWork(ctx context.Context, n int, f WorkFilter) ([]WorkItem, error) {
+// TakeWork takes up to n pieces of work that match the filter. It returns fewer
+// when fewer are waiting, and none when nothing is. A call that returns an
+// error takes nothing.
+//
+// It takes only the kinds of work this engine can run, which are the kinds it
+// holds a provider for. Work of any other kind stays in the queue for a process
+// that can run it.
+//
+// Work that is taken is held by this engine until it runs or the engine closes,
+// so a caller should ask for no more than it can run. It returns [ErrClosed]
+// once the engine is closing.
+//
+// An engine runs no work of its own. This is how an application drives it: take
+// work, run each piece, and ask again.
+//
+// Call this outside a transaction of your own. The first call opens the
+// claimant of this engine, and a claim has to commit on its own before another
+// process can see it.
+func (e *Engine) TakeWork(ctx context.Context, n int, f WorkFilter) ([]WorkItem, error) {
+	return e.queue.takeWork(ctx, n, f)
+}
+
+func (q *workQueue) takeWork(ctx context.Context, n int, f WorkFilter) ([]WorkItem, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
@@ -485,26 +429,11 @@ func (q *workQueue) TakeWork(ctx context.Context, n int, f WorkFilter) ([]WorkIt
 	if err != nil {
 		return nil, err
 	}
-	// The periodic work comes first: it is what plans the batches and the
-	// passes that the jobs are, and a tick that arrives while a run is in
-	// flight finds the schedule held and passes. The claim takes both in one
-	// transaction, so a claim that fails holds nothing.
-	filter := f.toStore()
-	for _, t := range []WorkType{WorkTypePlanExtraction, WorkTypePlanConsolidation} {
-		if f.runs(t) && q.engine.sweeps(t) {
-			filter.Schedules = append(filter.Schedules, string(t))
-		}
-	}
-	schedules, jobs, err := claim.Claim(ctx, filter, n)
+	jobs, err := claim.Claim(ctx, f.toStore(), n)
 	if err != nil {
 		return nil, translate(err)
 	}
-	items := make([]WorkItem, 0, len(schedules)+len(jobs))
-	for _, s := range schedules {
-		items = append(items, WorkItem{
-			Type: WorkType(s.Name), engine: q.engine, claim: claim, schedule: s,
-		})
-	}
+	items := make([]WorkItem, 0, len(jobs))
 	for _, j := range jobs {
 		items = append(items, WorkItem{
 			Type:      WorkType(j.Type),
@@ -520,77 +449,4 @@ func (q *workQueue) TakeWork(ctx context.Context, n int, f WorkFilter) ([]WorkIt
 		items[i].held, items[i].settle = &q.held, new(sync.Once)
 	}
 	return items, nil
-}
-
-// dispatcher returns the dispatcher that an engine runs when the application
-// supplies none. It keeps a fixed number of pieces of work in flight, and it
-// asks for no more than the number of places that are free.
-func dispatcher(workers int) WorkDispatcher {
-	return func(ctx context.Context, q WorkQueue) {
-		free := make(chan struct{}, workers)
-		for range workers {
-			free <- struct{}{}
-		}
-		var running sync.WaitGroup
-		defer running.Wait()
-
-		give := func(n int) {
-			for range n {
-				free <- struct{}{}
-			}
-		}
-		for {
-			// Wait for one place, then take every other place that is free.
-			select {
-			case <-ctx.Done():
-				return
-			case <-free:
-			}
-			places := 1
-		drain:
-			for places < workers {
-				select {
-				case <-free:
-					places++
-				default:
-					break drain
-				}
-			}
-
-			items, err := q.TakeWork(ctx, places, WorkFilter{})
-			if errors.Is(err, ErrClosed) {
-				// The engine is closing, and the work in flight is what is
-				// left to wait for.
-				return
-			}
-			if err != nil && ctx.Err() == nil {
-				// A claim that fails takes nothing, so there is no work to
-				// decide about.
-				slog.Default().ErrorContext(ctx, "mnemonic could not take work",
-					slog.Any("error", err))
-			}
-			if err != nil || len(items) == 0 {
-				give(places)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(workPollInterval):
-				}
-				continue
-			}
-			give(places - len(items))
-			for _, item := range items {
-				running.Add(1)
-				go func() {
-					defer running.Done()
-					defer give(1)
-					if err := item.Run(ctx); err != nil && ctx.Err() == nil {
-						slog.Default().ErrorContext(ctx, "mnemonic could not answer for work",
-							slog.String("work", string(item.Type)),
-							slog.Any("error", err))
-					}
-				}()
-			}
-		}
-	}
 }

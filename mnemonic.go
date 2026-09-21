@@ -16,9 +16,10 @@ package mnemonic
 import "time"
 
 // A Partition is a hard logical boundary, and the unit of multi-tenancy. No
-// operation crosses one. The application creates a partition with
-// [Engine.CreatePartition] before it ingests into that partition, and mnemonic
-// creates none on its own.
+// operation crosses one.
+//
+// A partition is just a key the application chooses. The first write that uses
+// a key creates it, so partitions are never declared.
 type Partition string
 
 // A ConversationID groups the documents of one conversation. The application
@@ -37,7 +38,7 @@ type (
 	FactID        int64
 	ObservationID int64
 	EntityID      int64
-	ScopeID       int64
+	ScopeID       string
 	RunID         int64
 )
 
@@ -95,7 +96,7 @@ type TimeRange struct {
 	End   time.Time
 }
 
-// IsZero reports whether the range holds no time at all.
+// IsZero reports whether neither end of the range is set.
 func (r TimeRange) IsZero() bool { return r.Start.IsZero() && r.End.IsZero() }
 
 // A TimeWindow is a stretch of time that a caller asks about. It is what a

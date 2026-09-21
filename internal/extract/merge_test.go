@@ -78,15 +78,15 @@ func TestMergedReadsBothSidesOfABoundaryAndOneScope(t *testing.T) {
 	// batch wrote from them. A fact of another scope replaces none of them,
 	// and a fact that another fact replaced already is decided.
 	of := []store.Fact{
-		{ID: 1, Scope: 7, State: store.FactActive},
-		{ID: 2, Scope: 9, State: store.FactActive},
-		{ID: 3, Scope: 7, State: store.FactMerged},
+		{ID: 1, Scope: "7", State: store.FactActive},
+		{ID: 2, Scope: "9", State: store.FactActive},
+		{ID: 3, Scope: "7", State: store.FactMerged},
 	}
 	by := []store.Fact{
-		{ID: 4, Scope: 7, State: store.FactActive},
-		{ID: 1, Scope: 7, State: store.FactActive},
+		{ID: 4, Scope: "7", State: store.FactActive},
+		{ID: 1, Scope: "7", State: store.FactActive},
 	}
-	got := factsToCompare(of, by, 7)
+	got := factsToCompare(of, by, "7")
 	want := []store.FactID{1, 4}
 	ids := make([]store.FactID, len(got))
 	for i, f := range got {

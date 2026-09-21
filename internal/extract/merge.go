@@ -2,7 +2,6 @@ package extract
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -27,7 +26,7 @@ import (
 // A boundary of a scope that is not enabled makes no call and writes nothing.
 // Its conflicts return to their set when the job goes, and they wait there
 // until the scope is enabled again.
-func (e *Engine) MergeFacts(ctx context.Context, p store.Partition, boundary Boundary) (Written, error) {
+func (e *Engine) MergeFacts(ctx context.Context, p store.Partition, scopes []store.Scope, boundary Boundary) (Written, error) {
 	if e.cfg.Models == nil {
 		return Written{}, ErrNoModel
 	}
@@ -56,22 +55,20 @@ func (e *Engine) MergeFacts(ctx context.Context, p store.Partition, boundary Bou
 		named = append(named, c.Fact)
 	}
 
+	// The application no longer extracts this scope, or no longer declares it
+	// at all, so no fact of it is compared.
 	var facts []store.Fact
 	var asked string
-	off := false
-	err := e.cfg.Store.Read(ctx, p, func(ctx context.Context, tx store.ReadTx) error {
-		held, err := tx.Scope(ctx, boundary.Scope)
-		asked = held.ExtractionModel
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			// The scope was removed while the work waited, and its facts
-			// hold no scope, so no fact below is compared.
-		case err != nil:
-			return err
-		case !held.ExtractionEnabled:
-			off = true
-			return nil
+	extracts := false
+	for _, sc := range scopes {
+		if sc.ID == boundary.Scope {
+			asked, extracts = sc.ExtractionModel, true
 		}
+	}
+	if !extracts {
+		return Written{Write: writeNothing}, nil
+	}
+	err := e.cfg.Store.Read(ctx, p, func(ctx context.Context, tx store.ReadTx) error {
 		of, err := tx.FactsOfChunks(ctx, chunks)
 		if err != nil {
 			return err
@@ -85,9 +82,6 @@ func (e *Engine) MergeFacts(ctx context.Context, p store.Partition, boundary Bou
 	})
 	if err != nil {
 		return out, fmt.Errorf("read the facts of a boundary: %w", err)
-	}
-	if off {
-		return Written{Write: writeNothing}, nil
 	}
 	run.Facts = len(facts)
 
@@ -220,7 +214,7 @@ func factMergesOf(merged []modelmessages.Merged, byKey map[string]store.FactID) 
 }
 
 // replacementChainEnds reports whether the chain of replacements that starts at
-// one fact reaches a fact that nothing replaces.
+// one fact leads to a fact that nothing replaces.
 func replacementChainEnds(key string, into map[string]string) bool {
 	seen := map[string]bool{key: true}
 	for {

@@ -37,9 +37,6 @@ func TestAListOrderedByTimeReadsTheTimesInOrder(t *testing.T) {
 	want := times()
 	sort.Slice(want, func(i, j int) bool { return want[i].Before(want[j]) })
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.CreatePartition(ctx); err != nil {
-			return err
-		}
 		// Written in an order that is not the order of the times, so the
 		// result is the order of the column and not the order of the writes.
 		for _, i := range []int{3, 7, 0, 5, 2, 6, 4, 1} {
@@ -99,9 +96,6 @@ func TestATimeInAnotherZoneIsTheMomentItNames(t *testing.T) {
 	}
 
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.CreatePartition(ctx); err != nil {
-			return err
-		}
 		if _, err := tx.PutDocument(ctx, store.DocumentInput{Time: utc, ExternalID: "utc"}); err != nil {
 			return err
 		}

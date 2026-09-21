@@ -78,12 +78,9 @@ func (c *conn) putEmbeddings(ctx context.Context, es []store.RecordEmbedding) er
 	if len(es) == 0 {
 		return nil
 	}
-	pid, err := c.partitionID(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return err
-	}
-	if pid == 0 {
-		return fmt.Errorf("write embedding: partition %q does not exist", c.partition)
 	}
 	var batch embeddingBatch
 	for _, e := range es {
@@ -115,12 +112,9 @@ func (c *conn) addEmbeddings(ctx context.Context, es []store.TextEmbedding) (int
 	if len(es) == 0 {
 		return 0, nil
 	}
-	pid, err := c.partitionID(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return 0, err
-	}
-	if pid == 0 {
-		return 0, fmt.Errorf("write embedding: partition %q does not exist", c.partition)
 	}
 	var batch embeddingBatch
 	for _, e := range es {

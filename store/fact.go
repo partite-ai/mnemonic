@@ -125,7 +125,7 @@ type FactReader interface {
 	//
 	// Each fact comes back with the embedding it holds in the format given. A
 	// pass orders the facts it reads by meaning, so it reads the vector of a
-	// fact with the fact. A fact that holds no embedding in that format comes
+	// fact with the fact. A fact that has no embedding in that format comes
 	// back with an empty one, and a zero format reads none at all.
 	//
 	// A pass reads it from an after of zero, and again from the highest fact
@@ -189,7 +189,7 @@ type FactWriter interface {
 	// raise the counts of those entities. It returns [ErrNotFound], and writes
 	// nothing, when a fact links to an entity that is not an entity of the
 	// partition.
-	PutFacts(ctx context.Context, scope ScopeID, facts []FactInput) ([]FactID, error)
+	PutFacts(ctx context.Context, scope Scope, facts []FactInput) ([]FactID, error)
 
 	// MarkConsolidated takes facts out of the pending set. Mnemonic calls it in
 	// the same transaction that writes the observations they produced, so

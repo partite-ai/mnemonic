@@ -355,7 +355,7 @@ func (q *generatedObservationQueries) InsertObservation(ctx context.Context, par
 	sqlText__ += vars__.CreatePlaceholder("partition_id", params.PartitionID)
 	sqlText__ += " "
 	sqlText__ += ", "
-	sqlText__ += vars__.CreatePlaceholder("scope_id", converters.Valuer(params.ScopeID, func(src__ int64) driver.Valuer {
+	sqlText__ += vars__.CreatePlaceholder("scope_id", converters.Valuer(params.ScopeID, func(src__ string) driver.Valuer {
 		return basicValuer{src: src__}
 	}))
 	sqlText__ += " "
@@ -401,7 +401,7 @@ func (q *generatedObservationQueries) InsertObservation(ctx context.Context, par
 
 	rowIter__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
 
-	cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *int64) sql.Scanner {
+	cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *string) sql.Scanner {
 		return basicScanner{dest: dst__}
 	})
 
@@ -629,7 +629,7 @@ func (q *generatedObservationQueries) ListObservations(ctx context.Context, sort
 
 		var result__ PagedRow[Observation, string]
 
-		cvt__5 := converters.Scanner(&result__.Row.ScopeID, func(dst__ *int64) sql.Scanner {
+		cvt__5 := converters.Scanner(&result__.Row.ScopeID, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 
@@ -749,7 +749,7 @@ func (q *generatedObservationQueries) MarkObservationRebuilt(ctx context.Context
 
 	rowIter__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
 
-	cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *int64) sql.Scanner {
+	cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *string) sql.Scanner {
 		return basicScanner{dest: dst__}
 	})
 
@@ -870,7 +870,7 @@ func (q *generatedObservationQueries) MarkObservationsDirty(ctx context.Context,
 
 }
 
-func (q *generatedObservationQueries) SelectDirtyObservations(ctx context.Context, scopeID int64, class string, key string, value string, limit int64) ([]*Observation, error) {
+func (q *generatedObservationQueries) SelectDirtyObservations(ctx context.Context, scopeID string, class string, key string, value string, limit int64) ([]*Observation, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -925,7 +925,7 @@ func (q *generatedObservationQueries) SelectDirtyObservations(ctx context.Contex
 
 		var result__ Observation
 
-		cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *int64) sql.Scanner {
+		cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 
@@ -1403,7 +1403,7 @@ func (q *generatedObservationQueries) SelectObservations(ctx context.Context, pa
 
 		var result__ Observation
 
-		cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *int64) sql.Scanner {
+		cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 

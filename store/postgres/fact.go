@@ -2,8 +2,6 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -26,7 +24,7 @@ func stampOf(t time.Time) optional.Optional[time.Time] {
 // timeOf returns the time that a nullable column holds. A column that holds
 // nothing gives the zero time.
 //
-// The test is HasValue and not IsSet: a null is set, and it holds no value.
+// The test is HasValue and not IsSet: a null is set, and it has no value.
 func timeOf(v optional.Optional[time.Time]) time.Time {
 	if !v.HasValue() {
 		return time.Time{}
@@ -54,6 +52,15 @@ func stringOf(v optional.Optional[string]) string {
 // inValues returns identities as the set that a query matches against.
 func inValues[T ~int64](ids []T) models.IDs { return models.Identities(ids) }
 
+// inNames returns names as the set that a query matches against.
+func inNames[T ~string](names []T) models.Names {
+	out := make(models.Names, len(names))
+	for i, name := range names {
+		out[i] = string(name)
+	}
+	return out
+}
+
 // int64s returns identities as numbers.
 func int64s[T ~int64](ids []T) []int64 {
 	out := make([]int64, len(ids))
@@ -61,6 +68,15 @@ func int64s[T ~int64](ids []T) []int64 {
 		out[i] = int64(id)
 	}
 	return out
+}
+
+// nameOf returns a name, and nothing for the empty one. An empty scope means
+// the fact belongs to none.
+func nameOf[T ~string](name T) optional.Optional[string] {
+	if name == "" {
+		return optional.Nil[string]()
+	}
+	return optional.Of(string(name))
 }
 
 // idOf returns an identity, and nothing for the zero identity. A zero scope or
@@ -100,7 +116,7 @@ func (c *conn) entitiesOfPartition(ctx context.Context, pid int64, facts []store
 // scopeTag returns the tag that the facts of a scope carry as their own.
 //
 // An unsliced scope applies one fixed tag, and it holds both halves. A sliced
-// scope takes the value from the fact, whose tags hold the key of its scope
+// scope takes the value from the fact, whose tags hold its scope's key
 // one time. A fact of no scope carries no scope tag.
 func scopeTag(sc store.Scope, tags []store.Tag) store.Tag {
 	if sc.Key == "" {
@@ -119,7 +135,7 @@ func scopeTag(sc store.Scope, tags []store.Tag) store.Tag {
 
 // putFacts writes the facts of one extraction pass and returns their
 // identities in the order given.
-func (c *conn) putFacts(ctx context.Context, scope store.ScopeID, facts []store.FactInput) ([]store.FactID, error) {
+func (c *conn) putFacts(ctx context.Context, sc store.Scope, facts []store.FactInput) ([]store.FactID, error) {
 	if len(facts) == 0 {
 		return nil, nil
 	}
@@ -131,21 +147,7 @@ func (c *conn) putFacts(ctx context.Context, scope store.ScopeID, facts []store.
 		return nil, err
 	}
 	// The scope tag of each fact is the tag that its scope applies, and the
-	// fact keeps it after the scope is removed.
-	var sc store.Scope
-	if scope != 0 {
-		held, err := c.q.scope.SelectScope(ctx, int64(scope), pid)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, store.ErrNotFound
-			}
-			return nil, fmt.Errorf("read the scope of the facts: %w", err)
-		}
-		if sc, err = scopeFrom(held); err != nil {
-			return nil, err
-		}
-	}
-
+	// fact keeps it after the scope is gone.
 	// The facts go in one statement, which returns their identities in the
 	// order they were given. Their tags and their entity links then go in one
 	// statement each for every fact.
@@ -165,7 +167,7 @@ func (c *conn) putFacts(ctx context.Context, scope store.ScopeID, facts []store.
 	}
 	written, err := c.q.fact.InsertFacts(ctx, chunks, texts, classes, origins,
 		models.Times(observed), models.StampsOf(starts), models.StampsOf(ends),
-		tokens, tagsOfScope, pid, idOf(int64(scope)), string(store.FactActive), sc.Key)
+		tokens, tagsOfScope, pid, nameOf((sc.ID)), string(store.FactActive), sc.Key)
 	if err != nil {
 		return nil, fmt.Errorf("write fact: %w", err)
 	}
@@ -264,7 +266,7 @@ func (c *conn) unconsolidatedFacts(ctx context.Context, g store.ConsolidationGro
 		return nil, nil
 	}
 	rows, err := c.q.fact.SelectUnconsolidatedFacts(ctx, f.Model, int64(f.Dimensions),
-		int64(g.Scope), string(g.Class), g.Tag.Key, g.Tag.Value,
+		string(g.Scope), string(g.Class), g.Tag.Key, g.Tag.Value,
 		int64(after), int64(watermark), int64(limit))
 	if err != nil {
 		return nil, fmt.Errorf("read the facts that are pending: %w", err)
@@ -298,7 +300,7 @@ func (c *conn) unconsolidatedFacts(ctx context.Context, g store.ConsolidationGro
 // written after the pass began is above it and waits for the next pass, so a
 // pass over a store that is still being written to ends.
 func (c *conn) highestFact(ctx context.Context, scope store.ScopeID) (store.FactID, error) {
-	id, err := c.q.fact.SelectHighestFact(ctx, int64(scope))
+	id, err := c.q.fact.SelectHighestFact(ctx, string(scope))
 	if err != nil {
 		return 0, fmt.Errorf("read the highest fact of a scope: %w", err)
 	}
@@ -369,7 +371,7 @@ func (c *conn) factRows(ctx context.Context, rows []*models.Fact) ([]store.Fact,
 			Period:     store.TimeRange{Start: timeOf(r.PeriodStart), End: timeOf(r.PeriodEnd)},
 			Tokens:     int(r.Tokens),
 			Chunk:      store.ChunkID(int64Of(r.ChunkID)),
-			Scope:      store.ScopeID(int64Of(r.ScopeID)),
+			Scope:      store.ScopeID(stringOf(r.ScopeID)),
 			Tags:       byFact[r.ID],
 
 			State:        store.FactState(r.State),
@@ -461,7 +463,7 @@ func (c *conn) deleteFacts(ctx context.Context, ids []store.FactID) error {
 //
 // It keeps each chain of merged facts whole, and it marks every observation
 // that holds one of the facts, so that the next pass of its scope writes the
-// observation again. The mark commits with the removal. It names no work: a
+// observation again. The mark commits with the removal. It has no work: a
 // pass reads the marks of its scope before its first wave, and what it reads is
 // everything that lost a fact since the last pass.
 //

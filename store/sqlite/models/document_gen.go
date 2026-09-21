@@ -44,6 +44,8 @@ func init() {
 
 		"external_id", "External Id",
 
+		"extracted", "Extracted",
+
 		"format", "Format",
 
 		"id", "Id",

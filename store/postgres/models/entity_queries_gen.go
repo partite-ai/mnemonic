@@ -142,21 +142,16 @@ func (q *generatedEntityQueries) SearchEntityText(ctx context.Context, name stri
 	}
 	_ = collectErr__
 
-	sqlText__ += "SELECT e.* FROM entities e "
-	sqlText__ += "WHERE e.partition_id = "
+	sqlText__ += "SELECT * FROM entity_candidates( "
 	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
 	sqlText__ += " "
-	sqlText__ += "AND e.normalized_name % "
+	sqlText__ += ", "
 	sqlText__ += vars__.CreatePlaceholder("name", name)
 	sqlText__ += " "
-	sqlText__ += "ORDER BY similarity(e.normalized_name, "
-	sqlText__ += vars__.CreatePlaceholder("name", name)
-	sqlText__ += " "
-	sqlText__ += ") DESC, e.id "
-	sqlText__ += "LIMIT "
+	sqlText__ += ", "
 	sqlText__ += vars__.CreatePlaceholder("limit", limit)
 	sqlText__ += " "
-	sqlText__ += "; "
+	sqlText__ += ") ; "
 
 	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
 		return nil, buildErr

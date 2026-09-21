@@ -2,7 +2,6 @@ models:
   - name: Document
   - name: Chunk
   - name: Job
-  - name: Scope
   - name: Partition
   - name: Claimant
   - name: FailedJob
@@ -13,7 +12,6 @@ models:
   - name: MemorySearch
   - name: Entity
   - name: Extraction
-  - name: Schedule
   - name: ConsolidationRun
   - name: ExtractionRun
 

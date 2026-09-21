@@ -48,21 +48,20 @@ func (c *fakeClaimant) settle() {
 	}
 }
 
-// Claim takes no periodic work: these tests drive the queue themselves, and a
-// schedule that was due would run a sweep beside them.
-func (c *fakeClaimant) Claim(_ context.Context, _ store.ClaimFilter, n int) ([]store.Schedule, []store.Job, error) {
+// Claim hands out the work these tests put in the queue, oldest first.
+func (c *fakeClaimant) Claim(_ context.Context, _ store.ClaimFilter, n int) ([]store.Job, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.asks = append(c.asks, n)
 	if len(c.waiting) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	out := c.waiting
 	if len(out) > n {
 		out = out[:n]
 	}
 	c.waiting = c.waiting[len(out):]
-	return nil, out, nil
+	return out, nil
 }
 
 func (c *fakeClaimant) Retry(_ context.Context, j store.Job, reason string, notBefore time.Time) error {
@@ -140,14 +139,15 @@ func TestAnEngineTakesTheWorkThatIsWaiting(t *testing.T) {
 	c := newClaimant(waiting(3)...)
 	s := &fakeStore{tx: &fakeTx{}, claim: c}
 
-	e, err := New(s, WithWorkers(2))
+	e, err := New(s, WithModelProvider(model.SingleModel(silentModel{})))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
+	runEvery(t, e)
 	select {
 	case <-c.drained:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the engine did not take the work that was waiting")
+		t.Fatal("the engine did not hand out the work that was waiting")
 	}
 	if err := e.Close(false); err != nil {
 		t.Fatalf("Close() = %v", err)
@@ -158,8 +158,8 @@ func TestAnEngineTakesTheWorkThatIsWaiting(t *testing.T) {
 		t.Errorf("ran %d pieces of work, want 3", len(retried))
 	}
 	for _, n := range asks {
-		if n < 1 || n > 2 {
-			t.Errorf("asked for %d pieces of work, want between 1 and the 2 places it has", n)
+		if n < 1 {
+			t.Errorf("asked for %d pieces of work, want the number the caller asked for", n)
 		}
 	}
 	if !closed {
@@ -167,10 +167,11 @@ func TestAnEngineTakesTheWorkThatIsWaiting(t *testing.T) {
 	}
 }
 
-func TestWithoutWorkOpensNoClaimant(t *testing.T) {
+// An engine that is never asked for work opens no claimant.
+func TestAnEngineThatTakesNoWorkOpensNoClaimant(t *testing.T) {
 	s := &fakeStore{tx: &fakeTx{}, claimErr: errors.New("a claimant was opened")}
 
-	e, err := New(s, WithoutWork())
+	e, err := New(s)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
@@ -183,53 +184,15 @@ func TestWithoutWorkOpensNoClaimant(t *testing.T) {
 func TestTakeWorkReportsAClaimantItCannotOpen(t *testing.T) {
 	want := errors.New("store is down")
 	s := &fakeStore{tx: &fakeTx{}, claimErr: want}
-	got := make(chan error, 1)
 
-	e, err := New(s, WithWorkDispatcher(func(ctx context.Context, q WorkQueue) {
-		_, err := q.TakeWork(ctx, 1, WorkFilter{})
-		got <- err
-	}))
+	e, err := New(s, WithModelProvider(model.SingleModel(silentModel{})))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
 
-	select {
-	case err := <-got:
-		if !errors.Is(err, want) {
-			t.Errorf("TakeWork() = %v, want %v", err, want)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the dispatcher never asked for work")
-	}
-}
-
-func TestWithWorkDispatcherReplacesTheDefault(t *testing.T) {
-	ran := make(chan struct{})
-	returned := make(chan struct{})
-	s := &fakeStore{tx: &fakeTx{}, claim: newClaimant()}
-
-	e, err := New(s, WithWorkDispatcher(func(ctx context.Context, q WorkQueue) {
-		close(ran)
-		<-ctx.Done()
-		close(returned)
-	}))
-	if err != nil {
-		t.Fatalf("New() = %v", err)
-	}
-	select {
-	case <-ran:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the dispatcher did not run")
-	}
-
-	if err := e.Close(false); err != nil {
-		t.Fatalf("Close() = %v", err)
-	}
-	select {
-	case <-returned:
-	default:
-		t.Error("Close() returned before the dispatcher did")
+	if _, err := e.TakeWork(t.Context(), 1, WorkFilter{}); !errors.Is(err, want) {
+		t.Errorf("TakeWork() = %v, want %v", err, want)
 	}
 }
 
@@ -241,16 +204,22 @@ func (silentModel) Ask(context.Context, *model.Request, any) (model.Usage, error
 	return model.Usage{}, errors.New("no call is made")
 }
 
-func TestADispatcherTakesTheWorkItAsksFor(t *testing.T) {
+func TestAnApplicationTakesTheWorkItAsksFor(t *testing.T) {
 	c := newClaimant(waiting(4)...)
 	s := &fakeStore{tx: &fakeTx{}, claim: c}
 	took := make(chan int, 4)
 
 	// An engine takes only work it can run, so this one holds a model provider
 	// for the extraction it asks for.
-	e, err := New(s, WithModelProvider(model.SingleModel(silentModel{})), WithWorkDispatcher(func(ctx context.Context, q WorkQueue) {
+	e, err := New(s, WithModelProvider(model.SingleModel(silentModel{})))
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
+	defer e.Close(false)
+	func() {
+		ctx := t.Context()
 		for ctx.Err() == nil {
-			items, err := q.TakeWork(ctx, 2, WorkFilter{Types: []WorkType{WorkTypeExtract}})
+			items, err := e.TakeWork(ctx, 2, WorkFilter{Types: []WorkType{WorkTypeExtract}})
 			if err != nil || len(items) == 0 {
 				return
 			}
@@ -262,17 +231,15 @@ func TestADispatcherTakesTheWorkItAsksFor(t *testing.T) {
 				if item.Partition != "tenant" {
 					t.Errorf("work partition = %q, want tenant", item.Partition)
 				}
-				item.Run(ctx)
+				item.Run(ctx, nil)
 			}
 		}
-	}))
-	if err != nil {
-		t.Fatalf("New() = %v", err)
-	}
+	}()
+
 	select {
 	case <-c.drained:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the dispatcher did not take the work")
+		t.Fatal("the work was not taken")
 	}
 	e.Close(false)
 
@@ -295,41 +262,15 @@ func TestCloseRunsTwiceWithoutHarm(t *testing.T) {
 	}
 }
 
-func TestOptionsThatDisagreeFailNew(t *testing.T) {
-	s := &fakeStore{tx: &fakeTx{}}
-	noop := func(context.Context, WorkQueue) {}
-
-	cases := []struct {
-		name string
-		opts []Option
-	}{
-		{"a dispatcher and no work", []Option{WithWorkDispatcher(noop), WithoutWork()}},
-		{"no work and a dispatcher", []Option{WithoutWork(), WithWorkDispatcher(noop)}},
-		{"two dispatchers", []Option{WithWorkDispatcher(noop), WithWorkDispatcher(noop)}},
-		{"a dispatcher that is nil", []Option{WithWorkDispatcher(nil)}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			e, err := New(s, c.opts...)
-			if err == nil {
-				e.Close(false)
-				t.Fatal("New() = nil, want an error")
-			}
-		})
-	}
-}
-
 func TestValuesAnEngineCannotUseFailNew(t *testing.T) {
 	s := &fakeStore{tx: &fakeTx{}}
 	cases := map[string]Option{
-		"no workers":            WithWorkers(0),
-		"fewer than no workers": WithWorkers(-1),
-		"no chunk budget":       WithChunkBudget(0),
-		"no structured budget":  WithStructuredBudget(-10),
+		"no chunk budget":      WithChunkBudget(0),
+		"no structured budget": WithStructuredBudget(-10),
 	}
 	for name, opt := range cases {
 		t.Run(name, func(t *testing.T) {
-			e, err := New(s, opt, WithoutWork())
+			e, err := New(s, opt)
 			if err == nil {
 				e.Close(false)
 				t.Fatal("New() = nil, want an error")
@@ -376,20 +317,24 @@ func (f *failures) first(t *testing.T) WorkFailure {
 }
 
 func TestThePolicyIsAskedAboutWorkThatFailed(t *testing.T) {
-	c := newClaimant(waiting(1)...)
+	// A kind of work this engine has no handler for. An engine takes only the
+	// kinds it can run, so a job of another kind reaches it from the store
+	// alone, and that is what the policy is told about.
+	c := newClaimant(store.Job{ID: 1, Type: "something-else", Partition: "tenant"})
 	s := &fakeStore{tx: &fakeTx{}, claim: c}
 	f := newFailures(RetryAfter(time.Hour))
 
-	// The work has no handler, so this process cannot run it.
-	e, err := New(s, WithWorkFailurePolicy(f.record))
+	e, err := New(s, WithWorkFailurePolicy(f.record),
+		WithModelProvider(model.SingleModel(silentModel{})))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	runEvery(t, e)
 
 	got := f.first(t)
-	if got.Type != WorkTypeExtract {
-		t.Errorf("failure names work %q, want %q", got.Type, WorkTypeExtract)
+	if got.Type != "something-else" {
+		t.Errorf("failure names work %q, want %q", got.Type, "something-else")
 	}
 	if got.Partition != "tenant" {
 		t.Errorf("failure names partition %q, want tenant", got.Partition)
@@ -407,11 +352,13 @@ func TestThePolicyDecidesWhenWorkRunsAgain(t *testing.T) {
 	s := &fakeStore{tx: &fakeTx{}, claim: c}
 	f := newFailures(RetryAfter(time.Hour))
 
-	e, err := New(s, WithWorkFailurePolicy(f.record))
+	e, err := New(s, WithWorkFailurePolicy(f.record),
+		WithModelProvider(model.SingleModel(silentModel{})))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	runEvery(t, e)
 	f.first(t)
 
 	select {
@@ -435,11 +382,13 @@ func TestThePolicyCanGiveUpOnWork(t *testing.T) {
 	s := &fakeStore{tx: &fakeTx{}, claim: c}
 	f := newFailures(AbandonWork())
 
-	e, err := New(s, WithWorkFailurePolicy(f.record))
+	e, err := New(s, WithWorkFailurePolicy(f.record),
+		WithModelProvider(model.SingleModel(silentModel{})))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
+	runEvery(t, e)
 
 	select {
 	case <-c.drained:
@@ -476,11 +425,10 @@ func TestGivingUpKeepsOnlyWorkThatNothingWritesAgain(t *testing.T) {
 func TestAWorkFailurePolicyCanBeSetOnlyOnce(t *testing.T) {
 	s := &fakeStore{tx: &fakeTx{}}
 	f := newFailures(AbandonWork())
-	if _, err := New(s, WithoutWork(),
-		WithWorkFailurePolicy(f.policy), WithWorkFailurePolicy(f.policy)); err == nil {
+	if _, err := New(s, WithWorkFailurePolicy(f.policy), WithWorkFailurePolicy(f.policy)); err == nil {
 		t.Error("New() = nil, want an error for two policies")
 	}
-	if _, err := New(s, WithoutWork(), WithWorkFailurePolicy(nil)); err == nil {
+	if _, err := New(s, WithWorkFailurePolicy(nil)); err == nil {
 		t.Error("New() = nil, want an error for a policy that is nil")
 	}
 }
@@ -512,10 +460,18 @@ func TestTheDefaultPolicySetsAsideWhatWasRefused(t *testing.T) {
 	}
 }
 
-func (c *fakeClaimant) FinishSchedule(context.Context, store.Schedule, time.Time, string) error {
-	return nil
-}
-
-func (c *fakeClaimant) ReleaseSchedule(context.Context, store.Schedule) error {
-	return nil
+// runEvery takes the work that is waiting and runs it, until none is left. An
+// engine runs no work of its own, so this stands in for the loop that an
+// application runs.
+func runEvery(t *testing.T, e *Engine) {
+	t.Helper()
+	for {
+		items, err := e.TakeWork(t.Context(), 8, WorkFilter{})
+		if err != nil || len(items) == 0 {
+			return
+		}
+		for _, item := range items {
+			item.Run(t.Context(), nil)
+		}
+	}
 }

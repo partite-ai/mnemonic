@@ -13,7 +13,7 @@ import (
 
 // extractWork reads the batch of chunks that a job names and stores the facts
 // they hold.
-func (e *Engine) extractWork(ctx context.Context, w WorkItem) error {
+func (e *Engine) extractWork(ctx context.Context, w WorkItem, scopes []store.Scope) error {
 	// A process with no model provider steps aside before it reads the job, so
 	// another process runs the work and no attempt counts against it here.
 	if e.models == nil {
@@ -24,7 +24,7 @@ func (e *Engine) extractWork(ctx context.Context, w WorkItem) error {
 		return w.failed(ctx, WorkFailure{Err: err})
 	}
 	fenced := w.claim.FencedStore()
-	written, err := e.extraction.WithStore(fenced).Batch(ctx, w.job.Partition, extract.Batch{
+	written, err := e.extraction.WithStore(fenced).Batch(ctx, w.job.Partition, scopes, extract.Batch{
 		Chunks: batch.Chunks,
 		Scopes: batch.Scopes,
 	})
@@ -35,7 +35,7 @@ func (e *Engine) extractWork(ctx context.Context, w WorkItem) error {
 
 // mergeWork reads the facts of the boundary that a job names and marks the ones
 // that another fact of that boundary replaces.
-func (e *Engine) mergeWork(ctx context.Context, w WorkItem) error {
+func (e *Engine) mergeWork(ctx context.Context, w WorkItem, scopes []store.Scope) error {
 	if e.models == nil {
 		return w.failed(ctx, WorkFailure{Unready: true, Err: extract.ErrNoModel})
 	}
@@ -48,7 +48,7 @@ func (e *Engine) mergeWork(ctx context.Context, w WorkItem) error {
 		conflicts[i] = store.ExtractionConflict{Fact: c.Fact, Chunk: c.Chunk}
 	}
 	fenced := w.claim.FencedStore()
-	written, err := e.extraction.WithStore(fenced).MergeFacts(ctx, w.job.Partition, extract.Boundary{
+	written, err := e.extraction.WithStore(fenced).MergeFacts(ctx, w.job.Partition, scopes, extract.Boundary{
 		Scope:     payload.Scope,
 		Conflicts: conflicts,
 	})

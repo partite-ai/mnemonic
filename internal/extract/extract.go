@@ -25,7 +25,7 @@ import (
 // The write stores the facts and takes the batch out of the pending set, so the
 // two commit together. It returns [ErrNoModel] when the engine has no model,
 // and the refusal of a model that will not read the batch as it came back.
-func (e *Engine) Batch(ctx context.Context, p store.Partition, batch Batch) (Written, error) {
+func (e *Engine) Batch(ctx context.Context, p store.Partition, scopes []store.Scope, batch Batch) (Written, error) {
 	if e.cfg.Models == nil {
 		return Written{}, ErrNoModel
 	}
@@ -38,7 +38,7 @@ func (e *Engine) Batch(ctx context.Context, p store.Partition, batch Batch) (Wri
 	run := &store.ExtractionRun{Kind: store.RunBatch, Started: time.Now()}
 	out := Written{Run: run}
 
-	source, err := e.batchToExtract(ctx, p, batch)
+	source, err := e.batchToExtract(ctx, p, scopes, batch)
 	if err != nil {
 		return out, err
 	}
@@ -160,7 +160,7 @@ func nearDocumentTime(t, document time.Time) bool {
 // said rather than a mistake.
 //
 // A period with no end near the document came from no content, so the fact
-// keeps its text and holds no period at all.
+// keeps its text and has no period at all.
 func periodOfFact(f modelmessages.Fact, document time.Time) store.TimeRange {
 	out := store.TimeRange{Start: f.Start, End: f.End}
 	near := (!out.Start.IsZero() && nearDocumentTime(out.Start, document)) ||
@@ -191,27 +191,20 @@ type batchSource struct {
 	pendingScopes []store.ScopeID
 }
 
-// batchToExtract reads the chunks of a batch and the scopes of its partition.
+// batchToExtract reads the chunks of a batch and its partition's scopes.
 //
-// A chunk that is no longer there is left out, and a scope that was removed
-// while the work waited covers nothing. A scope that is not enabled covers
-// nothing either, and the batch leaves its rows in the pending set: they return
-// to the set when the job goes, and they wait there until the scope is enabled
-// again. The passes of a chunk come from its tags, so two chunks of one batch
-// with different tags write their facts under different values of one scope.
-func (e *Engine) batchToExtract(ctx context.Context, p store.Partition, batch Batch) (batchSource, error) {
+// A chunk that is no longer there is left out, and a scope the application no
+// longer passes covers nothing: the batch leaves its rows in the pending set,
+// and they return to the set when the job goes. The passes of a chunk come from
+// its tags, so two chunks of one batch with different tags write their facts
+// under different values of one scope.
+func (e *Engine) batchToExtract(ctx context.Context, p store.Partition, scopes []store.Scope, batch Batch) (batchSource, error) {
 	var out batchSource
+	out.set = scope.New(scopes)
 	err := e.cfg.Store.Read(ctx, p, func(ctx context.Context, tx store.ReadTx) error {
 		var err error
-		if out.chunks, err = tx.SourceChunks(ctx, batch.Chunks); err != nil {
-			return err
-		}
-		held, err := tx.Scopes(ctx)
-		if err != nil {
-			return err
-		}
-		out.set = scope.New(held)
-		return nil
+		out.chunks, err = tx.SourceChunks(ctx, batch.Chunks)
+		return err
 	})
 	if err != nil {
 		return batchSource{}, fmt.Errorf("read the chunks to extract: %w", err)
@@ -225,11 +218,11 @@ func (e *Engine) batchToExtract(ctx context.Context, p store.Partition, batch Ba
 	covers := make(map[store.ScopeID]bool, len(batch.Scopes))
 	for _, id := range batch.Scopes {
 		sc, ok := out.set.Scope(id)
-		if !ok || !sc.ExtractionEnabled {
+		if !ok {
 			continue
 		}
 		covers[id] = true
-		if out.scope.ID == 0 {
+		if out.scope.ID == "" {
 			out.scope = sc
 		}
 	}
@@ -350,7 +343,11 @@ func (e *Engine) writeFacts(ctx context.Context, tx store.WriteTx, source batchS
 		for i, r := range rows {
 			inputs[i] = r.input
 		}
-		ids, err := tx.PutFacts(ctx, id, inputs)
+		sc, ok := source.set.Scope(id)
+		if !ok {
+			continue
+		}
+		ids, err := tx.PutFacts(ctx, sc, inputs)
 		if err != nil {
 			return err
 		}

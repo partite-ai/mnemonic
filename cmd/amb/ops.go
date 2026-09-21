@@ -25,7 +25,7 @@ type ingestArg struct {
 
 	// Drain says whether to wait for the embedding and the extraction that the
 	// ingest queues. It defaults to true, because a recall that runs before
-	// that work reads a store that holds no facts and no vectors.
+	// that work reads a store that has no facts and no vectors.
 	Drain *bool `json:"drain"`
 
 	// Wait is how long to wait for that work, in milliseconds. It defaults to
@@ -172,10 +172,8 @@ func (s *server) ingest(ctx context.Context, arg ingestArg) (*ingestResult, erro
 	if err != nil {
 		return nil, err
 	}
+	// A partition is a key: the first write that names one writes it.
 	p := partitionOf(arg.Unit)
-	if err := prepare(ctx, e, p); err != nil {
-		return nil, err
-	}
 
 	started := time.Now()
 	for _, d := range arg.Documents {
@@ -209,7 +207,7 @@ func (s *server) ingest(ctx context.Context, arg ingestArg) (*ingestResult, erro
 	}
 	// Consolidation runs one time for the whole ingest, after the work that
 	// wrote the facts. A pass for each document would read the facts of that
-	// document alone and never see two of them together.
+	// document and never see two of them together.
 	if s.o.consolidate {
 		if err := s.consolidate(ctx, e, p, arg.Unit, out); err != nil {
 			return nil, err
@@ -237,7 +235,7 @@ func (s *server) ingest(ctx context.Context, arg ingestArg) (*ingestResult, erro
 // not read stay pending, and the next ingest of the same unit reads them.
 func (s *server) consolidate(ctx context.Context, e *mnemonic.Engine, p mnemonic.Partition, unit string, out *ingestResult) error {
 	at := time.Now()
-	got, err := e.Consolidate(ctx, p)
+	got, err := s.runConsolidation(ctx, e, p, at)
 	out.ConsolidateMS = time.Since(at).Milliseconds()
 	out.Created, out.Updated, out.Deleted, out.Merged = got.Created, got.Updated, got.Deleted, got.Merged
 	out.Consolidated, out.Refused, out.Calls = got.Facts, got.Refused, got.Calls
@@ -409,7 +407,7 @@ type recallArg struct {
 
 	// Timelines asks for the events under each observation, which are written
 	// into the text of the memory under the claim. It defaults to true, and a
-	// caller that states false gets the text of each observation alone.
+	// caller that passes false gets only the text of each observation.
 	Timelines *bool `json:"timelines"`
 }
 
@@ -467,7 +465,7 @@ type recallResult struct {
 	Explain string `json:"explain,omitempty"`
 
 	// EmbedError reports a recall that could not embed its query, and so
-	// searched the words alone.
+	// searched only the words.
 	EmbedError string `json:"embed_error,omitempty"`
 }
 
@@ -603,7 +601,7 @@ type source struct {
 // A chunk names its document. A fact names the chunk it was extracted from, so
 // its document is read through that chunk. An observation names the facts under
 // it, so its documents are read through them, and it carries as many as it has
-// facts. A fact that an application wrote names no chunk and has no source.
+// facts. A fact that an application wrote has no chunk and has no source.
 func (s *server) sources(ctx context.Context, p mnemonic.Partition, records []mnemonic.Scored[mnemonic.Memory]) (map[mnemonic.RecordRef]source, error) {
 	var facts []store.FactID
 	var chunks []store.ChunkID
@@ -761,30 +759,25 @@ func partitionOf(unit string) mnemonic.Partition {
 	return mnemonic.Partition(unit)
 }
 
-// prepare writes the partition and the scope that the benchmark runs in, if
-// they are absent. Mnemonic writes neither on its own, and a partition holds no
-// scope until one is written, so a run of the benchmark declares both.
+// ambScope is the scope that the benchmark reads its memory under.
 //
-// The scope is unsliced with an empty match prefix, so it takes every document
-// of its partition and tags what it produces scope:all. The benchmark measures
-// one memory over each unit, and a unit is already one partition, so it needs
-// no second scope and no slice.
-func prepare(ctx context.Context, e *mnemonic.Engine, p mnemonic.Partition) error {
-	err := e.CreatePartition(ctx, p)
-	if err != nil && !errors.Is(err, mnemonic.ErrPartitionExists) {
-		return fmt.Errorf("create the partition %s: %w", p, err)
-	}
-	_, err = e.CreateScope(ctx, p, mnemonic.ScopeCreateInput{
-		Name:  "All",
+// A scope is not stored: the application holds it and passes it to each call
+// that needs one, so this is where the benchmark holds its own. It is unsliced
+// with an empty match prefix, so it takes every document of its partition and
+// tags what it produces scope:all. The benchmark measures one memory over each
+// unit, and a unit is already one partition, so it needs no second scope and no
+// slice.
+func ambScope() mnemonic.Scope {
+	return mnemonic.Scope{
+		ID:    "amb",
 		Kind:  mnemonic.ScopeUnsliced,
 		Key:   "scope",
 		Value: "all",
-	})
-	if err != nil && !errors.Is(err, mnemonic.ErrDuplicateScopeKey) {
-		return fmt.Errorf("create the scope of %s: %w", p, err)
 	}
-	return nil
 }
+
+// ambScopes is that scope as a planner and a runner take it.
+func ambScopes() []mnemonic.Scope { return []mnemonic.Scope{ambScope()} }
 
 // The layouts that a timestamp of the benchmark arrives in. The datasets are
 // not consistent, and a timestamp that none of these reads is an error rather

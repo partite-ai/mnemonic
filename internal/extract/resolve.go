@@ -471,7 +471,7 @@ func (g *entityGraph) readDegrees(ctx context.Context, ids []store.EntityID) err
 
 // cleanNames returns the names of each fact, trimmed and with each name one
 // time for that fact, and the normalized name of every one of them, each one
-// time for the call. A name that holds nothing but space is no name.
+// time for the call. A name that is nothing but whitespace is not a name.
 func cleanNames(held [][]string) ([][]string, []string) {
 	out := make([][]string, len(held))
 	var keys []string

@@ -76,7 +76,7 @@ func (lisbonEmbedder) Embed(_ context.Context, texts []string) (embedding.Result
 
 // The graph returns no record of its own. It states how far a record the other
 // searches found is about the subjects they found, and a record that shares a
-// subject with the query and nothing else is no answer to it.
+// subject with the query and nothing else does not answer it.
 func TestTheGraphReturnsNoFactOfItsOwn(t *testing.T) {
 	// The second fact never names Lisbon and shares the entity Bob with the
 	// first, so the graph is the only search that reaches it.

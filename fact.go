@@ -167,7 +167,7 @@ type FactSearch struct {
 }
 
 // Fact returns one fact of a partition, and [ErrNotFound] when the partition
-// holds no such fact.
+// has no such fact.
 func (e *Engine) Fact(ctx context.Context, p Partition, id FactID) (Fact, error) {
 	var out Fact
 	err := e.store.Read(ctx, store.Partition(p), func(ctx context.Context, tx store.ReadTx) error {
@@ -221,7 +221,7 @@ func (e *Engine) CountFacts(ctx context.Context, p Partition, s FactSearch) (int
 // one becomes active again when nothing else replaces it, so the chain of
 // merged facts stays whole.
 //
-// It returns [ErrNotFound] when the partition holds no such fact.
+// It returns [ErrNotFound] when the partition has no such fact.
 func (e *Engine) DeleteFact(ctx context.Context, p Partition, id FactID) error {
 	return translate(e.store.Write(ctx, store.Partition(p), func(ctx context.Context, tx store.WriteTx) error {
 		ids := []store.FactID{store.FactID(id)}
@@ -247,7 +247,7 @@ func (e *Engine) DeleteFact(ctx context.Context, p Partition, id FactID) error {
 // tags it was given. A recall returns it like any other fact, and consolidation
 // never reads it: an observation is written from the facts of one scope, and
 // this fact belongs to none. A scope that is not enabled selects no pass, and a
-// partition that holds no scope at all selects none either, so a fact written
+// partition with no scopes at all selects nothing either, so a fact written
 // into such a partition is kept in the same way.
 //
 // What an application states is therefore kept as it stated it. Whether any
@@ -270,7 +270,7 @@ func (e *Engine) DeleteFact(ctx context.Context, p Partition, id FactID) error {
 //
 // It returns [ErrNotFound], and writes nothing, when an identity in EntityIDs
 // is not an entity of the partition.
-func (e *Engine) WriteFact(ctx context.Context, p Partition, f WrittenFact) error {
+func (e *Engine) WriteFact(ctx context.Context, p Partition, scopes []Scope, f WrittenFact) error {
 	text := strings.TrimSpace(f.Text)
 	if text == "" {
 		return errors.New("mnemonic: a fact with no text")
@@ -284,6 +284,11 @@ func (e *Engine) WriteFact(ctx context.Context, p Partition, f WrittenFact) erro
 		at = time.Now().UTC()
 	}
 	cost := tokens.Estimate(text)
+
+	held, err := storeScopes(scopes)
+	if err != nil {
+		return err
+	}
 
 	// The embedding is computed before the transaction opens, because it
 	// leaves the process and a transaction holds a store connection.
@@ -305,20 +310,6 @@ func (e *Engine) WriteFact(ctx context.Context, p Partition, f WrittenFact) erro
 			if len(known) != len(ids) {
 				return store.ErrNotFound
 			}
-		}
-		// A partition that does not exist holds no scope, and so does one that
-		// an application has written no scope in. The two are read apart here,
-		// so a fact written into a partition key that is a mistake reports that
-		// rather than the scopes of the partition it named.
-		switch exists, err := tx.PartitionExists(ctx); {
-		case err != nil:
-			return err
-		case !exists:
-			return store.ErrNotFound
-		}
-		held, err := tx.Scopes(ctx)
-		if err != nil {
-			return err
 		}
 		set := scope.New(held)
 		tags := storeTags(f.Tags)
@@ -350,14 +341,18 @@ func (e *Engine) WriteFact(ctx context.Context, p Partition, f WrittenFact) erro
 		// was given. Nothing distills it, and a recall reads it like any other.
 		passes := set.ConsolidationPasses(tags)
 		if len(passes) == 0 {
-			_, err := tx.PutFacts(ctx, 0, []store.FactInput{input})
+			_, err := tx.PutFacts(ctx, store.Scope{}, []store.FactInput{input})
 			return err
 		}
 
 		for _, pass := range passes {
+			sc, ok := set.Scope(pass.Scope)
+			if !ok {
+				continue
+			}
 			scoped := input
 			scoped.Tags = set.Tags(tags, pass)
-			if _, err := tx.PutFacts(ctx, pass.Scope, []store.FactInput{scoped}); err != nil {
+			if _, err := tx.PutFacts(ctx, sc, []store.FactInput{scoped}); err != nil {
 				return err
 			}
 		}

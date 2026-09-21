@@ -388,7 +388,7 @@ func (q *generatedFactQueries) InsertFactTags(ctx context.Context, factIDs IDs, 
 
 }
 
-func (q *generatedFactQueries) InsertFacts(ctx context.Context, chunkIDs IDs, texts Names, classes Names, origins Names, observedAts Times, periodStarts Stamps, periodEnds Stamps, tokens IDs, scopeTagValues Names, partitionID int64, scopeID optional.Optional[int64], state string, scopeTagKey string) ([]int64, error) {
+func (q *generatedFactQueries) InsertFacts(ctx context.Context, chunkIDs IDs, texts Names, classes Names, origins Names, observedAts Times, periodStarts Stamps, periodEnds Stamps, tokens IDs, scopeTagValues Names, partitionID int64, scopeID optional.Optional[string], state string, scopeTagKey string) ([]int64, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -448,7 +448,7 @@ func (q *generatedFactQueries) InsertFacts(ctx context.Context, chunkIDs IDs, te
 	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
 	sqlText__ += " "
 	sqlText__ += ", "
-	sqlText__ += vars__.CreatePlaceholder("scope_id", converters.Valuer(scopeID, func(src__ int64) driver.Valuer {
+	sqlText__ += vars__.CreatePlaceholder("scope_id", converters.Valuer(scopeID, func(src__ string) driver.Valuer {
 		return basicValuer{src: src__}
 	}))
 	sqlText__ += " "
@@ -618,7 +618,7 @@ func (q *generatedFactQueries) ListFacts(ctx context.Context, sort FactSort, ord
 
 		var result__ PagedRow[Fact, string]
 
-		cvt__5 := converters.Scanner(&result__.Row.ScopeID, func(dst__ *int64) sql.Scanner {
+		cvt__5 := converters.Scanner(&result__.Row.ScopeID, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 
@@ -1178,7 +1178,7 @@ func (q *generatedFactQueries) SelectFacts(ctx context.Context, partitionID int6
 
 		var result__ Fact
 
-		cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *int64) sql.Scanner {
+		cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 
@@ -1337,7 +1337,7 @@ func (q *generatedFactQueries) SelectFactsOfChunks(ctx context.Context, chunkIDs
 
 		var result__ Fact
 
-		cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *int64) sql.Scanner {
+		cvt__2 := converters.Scanner(&result__.ScopeID, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 
@@ -1451,7 +1451,7 @@ func (q *generatedFactQueries) SelectFactsOfChunks(ctx context.Context, chunkIDs
 
 }
 
-func (q *generatedFactQueries) SelectHighestFact(ctx context.Context, scopeID int64) (int64, error) {
+func (q *generatedFactQueries) SelectHighestFact(ctx context.Context, scopeID string) (int64, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -1502,7 +1502,7 @@ func (q *generatedFactQueries) SelectHighestFact(ctx context.Context, scopeID in
 
 }
 
-func (q *generatedFactQueries) SelectUnconsolidatedFacts(ctx context.Context, model string, dimensions int64, scopeID int64, class string, key string, value string, after int64, watermark int64, limit int64) ([]*UnconsolidatedFact, error) {
+func (q *generatedFactQueries) SelectUnconsolidatedFacts(ctx context.Context, model string, dimensions int64, scopeID string, class string, key string, value string, after int64, watermark int64, limit int64) ([]*UnconsolidatedFact, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -1571,7 +1571,7 @@ func (q *generatedFactQueries) SelectUnconsolidatedFacts(ctx context.Context, mo
 
 		var result__ UnconsolidatedFact
 
-		cvt__4 := converters.Scanner(&result__.Fact.ScopeID, func(dst__ *int64) sql.Scanner {
+		cvt__4 := converters.Scanner(&result__.Fact.ScopeID, func(dst__ *string) sql.Scanner {
 			return basicScanner{dest: dst__}
 		})
 

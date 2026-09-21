@@ -47,6 +47,27 @@ type GraphSeeds struct {
 	Count int
 }
 
+// A TagMatch is one key a recall narrows by, and the values of that key to
+// accept.
+//
+// A record matches when it has the key with any one of those values, so the
+// values within a match are alternatives. A record stores one row per tag and
+// keeps as many values of a key as its source had, so a recall can name several
+// values of one key and several keys at once.
+type TagMatch struct {
+	Key string
+
+	// Values are the values of Key to accept. A match with no values matches
+	// nothing: narrowing by a key you have no value for reads nothing, rather
+	// than everything.
+	Values []string
+}
+
+// MatchTag returns a match for one key and the values given.
+func MatchTag(key string, values ...string) TagMatch {
+	return TagMatch{Key: key, Values: values}
+}
+
 // A RecallFilter narrows what a recall may return. Its zero value excludes
 // nothing.
 type RecallFilter struct {
@@ -57,27 +78,20 @@ type RecallFilter struct {
 	// words finds a chunk by its text.
 	Types []RecordType
 
-	// Tags widen the result: a record matches when it carries any one of them,
-	// so more tags return more records. An empty Tags matches every record of
-	// the partition.
+	// Tags narrow the result: a record is returned when it matches every one
+	// of them, and it matches one when it has that key with any of its values.
+	// So more tags return fewer records, and more values within a tag return
+	// more. Empty Tags returns every record of the partition.
 	//
-	// The tag that a scope applies is matched here like any other tag, so a
-	// fact of an unsliced scope that came from a document tagged user:bob
-	// matches user:bob. ScopeTags is what narrows to the records a scope
-	// produced.
-	Tags []Tag
-
-	// ScopeTags narrows the facts and the observations to the ones whose scope
-	// tag is one of these: the records that a scope produced for one value of
-	// its key. A record matches when its scope tag is any one of them, as with
-	// Tags. An empty ScopeTags takes every scope.
+	// The tag that a scope applies is matched here like any other tag, and it
+	// is how a recall narrows to what one scope produced. A record holds one
+	// tag under its scope's key, because the tag of its pass replaced
+	// what its source held under that key, so a recall of that key names the
+	// values it wants of it.
 	//
-	// A chunk has no scope tag, because a scope reads a chunk and produces
-	// none, so ScopeTags narrows no chunk.
-	//
-	// A record that both fields name must match both: its scope tag is one of
-	// ScopeTags, and it carries one of Tags.
-	ScopeTags []Tag
+	// An observation holds that tag and no other, so a filter of two keys
+	// never matches an observation.
+	Tags []TagMatch
 
 	// Class narrows to world claims or to experience claims. The zero Class
 	// takes both.

@@ -288,7 +288,7 @@ func (e *Engine) batchWithDrafts(sc store.Scope, g claimGroup, facts []store.Fac
 // read again, and an observation that no budget kept is not read at all.
 //
 // The search reads the observations of each fact's own scope tag and class. An
-// observation holds one class, so a match in the other class is no match. It
+// observation has one class, so a match in the other class does not count. It
 // reads the observations under one fact as well, which a recall of an
 // application leaves out: see [recallMinFacts].
 func (e *Engine) searchGroup(ctx context.Context, tx store.ReadTx, g claimGroup, group []store.Fact, vectors map[store.FactID]store.Embedding, holders map[store.FactID][]store.ObservationID, rows map[store.ObservationID]store.Observation) ([][]store.ObservationID, error) {

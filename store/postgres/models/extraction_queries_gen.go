@@ -4,9 +4,12 @@ package models
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"github.com/partite-ai/mnemonic/store/postgres/converters"
 	"github.com/partite-ai/modelg"
+	"github.com/partite-ai/optional"
 	"strings"
 	"time"
 )
@@ -35,7 +38,7 @@ func (q *generatedExtractionQueries) getDb() modelg.DB {
 
 var _ extractionQueries = (*generatedExtractionQueries)(nil)
 
-func (q *generatedExtractionQueries) AssignExtractionBatches(ctx context.Context, chunks int64, tokens int64) error {
+func (q *generatedExtractionQueries) AssignExtractionBatches(ctx context.Context, scopes string, chunks int64, tokens int64) error {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -48,15 +51,27 @@ func (q *generatedExtractionQueries) AssignExtractionBatches(ctx context.Context
 	_ = collectErr__
 
 	sqlText__ += "WITH RECURSIVE "
+	sqlText__ += "scopes AS ( "
+	sqlText__ += "SELECT s.id, s.kind, s.key, "
+	sqlText__ += "s.match AS match_key, "
+	sqlText__ += "s.instructions AS extraction_instructions, "
+	sqlText__ += "s.model AS extraction_model, "
+	sqlText__ += "coalesce(s.labels::text, '' ) AS labels "
+	sqlText__ += "FROM jsonb_to_recordset(( "
+	sqlText__ += vars__.CreatePlaceholder("scopes", scopes)
+	sqlText__ += " "
+	sqlText__ += ") ::jsonb) "
+	sqlText__ += "AS s(id text, kind bigint, key text, match text, "
+	sqlText__ += "instructions text, model text, labels jsonb) "
+	sqlText__ += "), "
 	sqlText__ += "calls AS MATERIALIZED ( "
 	sqlText__ += "SELECT id AS scope_id, "
 	sqlText__ += "min(id) OVER ( "
-	sqlText__ += "PARTITION BY partition_id, extraction_instructions, extraction_model, "
+	sqlText__ += "PARTITION BY extraction_instructions, extraction_model, "
 	sqlText__ += "CASE WHEN labels::text IN ( '' , '[]' , 'null' ) THEN '' "
 	sqlText__ += "ELSE labels::text END "
 	sqlText__ += ") AS call_id "
 	sqlText__ += "FROM scopes "
-	sqlText__ += "WHERE extraction_enabled "
 	sqlText__ += "), "
 	sqlText__ += "waiting AS MATERIALIZED ( "
 	sqlText__ += "SELECT p.chunk_id, p.scope_id, k.call_id, c.document_id, c.idx, c.tokens, "
@@ -164,7 +179,7 @@ func (q *generatedExtractionQueries) AssignExtractionBatches(ctx context.Context
 
 }
 
-func (q *generatedExtractionQueries) AssignMergeBatches(ctx context.Context) error {
+func (q *generatedExtractionQueries) AssignMergeBatches(ctx context.Context, scopes string) error {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -177,6 +192,19 @@ func (q *generatedExtractionQueries) AssignMergeBatches(ctx context.Context) err
 	_ = collectErr__
 
 	sqlText__ += "WITH "
+	sqlText__ += "scopes AS ( "
+	sqlText__ += "SELECT s.id, s.kind, s.key, "
+	sqlText__ += "s.match AS match_key, "
+	sqlText__ += "s.instructions AS extraction_instructions, "
+	sqlText__ += "s.model AS extraction_model, "
+	sqlText__ += "coalesce(s.labels::text, '' ) AS labels "
+	sqlText__ += "FROM jsonb_to_recordset(( "
+	sqlText__ += vars__.CreatePlaceholder("scopes", scopes)
+	sqlText__ += " "
+	sqlText__ += ") ::jsonb) "
+	sqlText__ += "AS s(id text, kind bigint, key text, match text, "
+	sqlText__ += "instructions text, model text, labels jsonb) "
+	sqlText__ += "), "
 	sqlText__ += "settled AS MATERIALIZED ( "
 	sqlText__ += "SELECT x.fact_id, x.chunk_id, f.scope_id, d.partition_id, d.conversation, "
 	sqlText__ += "row_number() OVER ( "
@@ -184,7 +212,7 @@ func (q *generatedExtractionQueries) AssignMergeBatches(ctx context.Context) err
 	sqlText__ += ") AS read_at "
 	sqlText__ += "FROM extraction_conflict x "
 	sqlText__ += "JOIN facts f ON f.id = x.fact_id "
-	sqlText__ += "JOIN scopes s ON s.id = f.scope_id AND s.extraction_enabled "
+	sqlText__ += "JOIN scopes s ON s.id = f.scope_id "
 	sqlText__ += "JOIN chunks c ON c.id = x.chunk_id "
 	sqlText__ += "JOIN documents d ON d.id = c.document_id "
 	sqlText__ += "WHERE x.job_id IS NULL "
@@ -254,7 +282,7 @@ func (q *generatedExtractionQueries) DeleteExtractionConflicts(ctx context.Conte
 
 }
 
-func (q *generatedExtractionQueries) DeletePendingExtraction(ctx context.Context, chunkIDs IDs, scopeIDs IDs) error {
+func (q *generatedExtractionQueries) DeletePendingExtraction(ctx context.Context, chunkIDs IDs, scopeIDs Names) error {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -274,6 +302,140 @@ func (q *generatedExtractionQueries) DeletePendingExtraction(ctx context.Context
 	sqlText__ += vars__.CreatePlaceholder("scope_ids", scopeIDs)
 	sqlText__ += " "
 	sqlText__ += ") ; "
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return buildErr
+	}
+	_, err__ := q.db.Exec(ctx, sqlText__, vars__.QueryArguments()...)
+	return err__
+
+}
+
+func (q *generatedExtractionQueries) DeleteScopeExtractionJobs(ctx context.Context, scopeID string) error {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "DELETE FROM jobs "
+	sqlText__ += "WHERE id IN ( "
+	sqlText__ += "SELECT job_id FROM pending_extraction "
+	sqlText__ += "WHERE scope_id = "
+	sqlText__ += vars__.CreatePlaceholder("scope_id", scopeID)
+	sqlText__ += " "
+	sqlText__ += "AND job_id IS NOT NULL "
+	sqlText__ += "); "
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return buildErr
+	}
+	_, err__ := q.db.Exec(ctx, sqlText__, vars__.QueryArguments()...)
+	return err__
+
+}
+
+func (q *generatedExtractionQueries) DeleteScopeFacts(ctx context.Context, scopeID string) error {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "DELETE FROM facts WHERE scope_id = "
+	sqlText__ += vars__.CreatePlaceholder("scope_id", scopeID)
+	sqlText__ += " "
+	sqlText__ += "AND chunk_id IS NOT NULL; "
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return buildErr
+	}
+	_, err__ := q.db.Exec(ctx, sqlText__, vars__.QueryArguments()...)
+	return err__
+
+}
+
+func (q *generatedExtractionQueries) DeleteScopeMergeJobs(ctx context.Context, scopeID string) error {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "DELETE FROM jobs "
+	sqlText__ += "WHERE id IN ( "
+	sqlText__ += "SELECT xc.job_id FROM extraction_conflict xc "
+	sqlText__ += "JOIN facts f ON f.id = xc.fact_id "
+	sqlText__ += "WHERE f.scope_id = "
+	sqlText__ += vars__.CreatePlaceholder("scope_id", scopeID)
+	sqlText__ += " "
+	sqlText__ += "AND xc.job_id IS NOT NULL "
+	sqlText__ += "); "
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return buildErr
+	}
+	_, err__ := q.db.Exec(ctx, sqlText__, vars__.QueryArguments()...)
+	return err__
+
+}
+
+func (q *generatedExtractionQueries) DeleteScopeObservations(ctx context.Context, scopeID string) error {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "DELETE FROM observations WHERE scope_id = "
+	sqlText__ += vars__.CreatePlaceholder("scope_id", scopeID)
+	sqlText__ += " "
+	sqlText__ += "; "
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return buildErr
+	}
+	_, err__ := q.db.Exec(ctx, sqlText__, vars__.QueryArguments()...)
+	return err__
+
+}
+
+func (q *generatedExtractionQueries) DeleteScopePendingExtraction(ctx context.Context, scopeID string) error {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "DELETE FROM pending_extraction WHERE scope_id = "
+	sqlText__ += vars__.CreatePlaceholder("scope_id", scopeID)
+	sqlText__ += " "
+	sqlText__ += "; "
 
 	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
 		return buildErr
@@ -333,7 +495,7 @@ func (q *generatedExtractionQueries) HoldPlannedMerges(ctx context.Context) erro
 
 }
 
-func (q *generatedExtractionQueries) InsertBackfillPendingExtraction(ctx context.Context, scopeID int64, partitionID int64, after int64, unsliced int64, createdAt time.Time) error {
+func (q *generatedExtractionQueries) InsertBackfillPendingExtraction(ctx context.Context, scopes string, partitionID int64, from optional.Optional[time.Time], createdAt time.Time) error {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -345,36 +507,40 @@ func (q *generatedExtractionQueries) InsertBackfillPendingExtraction(ctx context
 	}
 	_ = collectErr__
 
+	sqlText__ += "WITH scopes AS ( "
+	sqlText__ += "SELECT s.id, s.kind, s.key, "
+	sqlText__ += "s.match AS match_key, "
+	sqlText__ += "s.instructions AS extraction_instructions, "
+	sqlText__ += "s.model AS extraction_model, "
+	sqlText__ += "coalesce(s.labels::text, '' ) AS labels "
+	sqlText__ += "FROM jsonb_to_recordset(( "
+	sqlText__ += vars__.CreatePlaceholder("scopes", scopes)
+	sqlText__ += " "
+	sqlText__ += ") ::jsonb) "
+	sqlText__ += "AS s(id text, kind bigint, key text, match text, "
+	sqlText__ += "instructions text, model text, labels jsonb) "
+	sqlText__ += ") "
 	sqlText__ += "INSERT INTO pending_extraction (chunk_id, scope_id, created_at) "
 	sqlText__ += "SELECT c.id, s.id, "
 	sqlText__ += vars__.CreatePlaceholder("created_at", createdAt)
 	sqlText__ += " "
-	sqlText__ += "FROM scopes s "
-	sqlText__ += "JOIN documents d ON d.partition_id = s.partition_id "
-	sqlText__ += "AND d.id > greatest(s.backfill_position, "
-	sqlText__ += vars__.CreatePlaceholder("after", after)
-	sqlText__ += " "
-	sqlText__ += ") "
-	sqlText__ += "AND d.id <= s.ingest_watermark "
+	sqlText__ += "FROM documents d "
+	sqlText__ += "CROSS JOIN scopes s "
 	sqlText__ += "JOIN chunks c ON c.document_id = d.id "
-	sqlText__ += "WHERE s.id = "
-	sqlText__ += vars__.CreatePlaceholder("scope_id", scopeID)
-	sqlText__ += " "
-	sqlText__ += "AND s.partition_id = "
+	sqlText__ += "WHERE d.partition_id = "
 	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
 	sqlText__ += " "
-	sqlText__ += "AND s.extraction_enabled "
-	sqlText__ += "AND CASE WHEN s.kind = "
-	sqlText__ += vars__.CreatePlaceholder("unsliced", unsliced)
-	sqlText__ += " "
-	sqlText__ += "THEN s.match_prefix = '' "
+	sqlText__ += "AND d.extracted "
+	if from.HasValue() {
+		sqlText__ += "AND d.said_at >= "
+		sqlText__ += vars__.CreatePlaceholder("from", converters.Valuer(from, func(src__ time.Time) driver.Valuer {
+			return basicValuer{src: src__}
+		}))
+		sqlText__ += " "
+	}
+	sqlText__ += "AND (s.match_key = '' "
 	sqlText__ += "OR EXISTS (SELECT 1 FROM document_tags t "
-	sqlText__ += "WHERE t.document_id = d.id "
-	sqlText__ += "AND substr(t.key || ':' || t.value, 1, length(s.match_prefix)) "
-	sqlText__ += "= s.match_prefix) "
-	sqlText__ += "ELSE EXISTS (SELECT 1 FROM document_tags t "
-	sqlText__ += "WHERE t.document_id = d.id AND t.key = s.key) "
-	sqlText__ += "END "
+	sqlText__ += "WHERE t.document_id = d.id AND t.key = s.match_key)) "
 	sqlText__ += "ON CONFLICT DO NOTHING; "
 
 	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
@@ -385,7 +551,7 @@ func (q *generatedExtractionQueries) InsertBackfillPendingExtraction(ctx context
 
 }
 
-func (q *generatedExtractionQueries) InsertConsolidationJobs(ctx context.Context, jobType string, subjectType string, now time.Time, partitionIDs IDs, scopeIDs IDs, tagKeys Names, tagValues Names, classes Names) ([]int64, error) {
+func (q *generatedExtractionQueries) InsertConsolidationJobs(ctx context.Context, jobType string, subjectType string, now time.Time, partitionIDs IDs, scopeIDs Names, tagKeys Names, tagValues Names, classes Names) ([]int64, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -406,7 +572,7 @@ func (q *generatedExtractionQueries) InsertConsolidationJobs(ctx context.Context
 	sqlText__ += "( "
 	sqlText__ += vars__.CreatePlaceholder("scope_ids", scopeIDs)
 	sqlText__ += " "
-	sqlText__ += ") ::bigint[], "
+	sqlText__ += ") ::text[], "
 	sqlText__ += "( "
 	sqlText__ += vars__.CreatePlaceholder("tag_keys", tagKeys)
 	sqlText__ += " "
@@ -479,49 +645,6 @@ func (q *generatedExtractionQueries) InsertConsolidationJobs(ctx context.Context
 	}
 
 	return allRows__, nil
-
-}
-
-func (q *generatedExtractionQueries) InsertDocumentPendingExtraction(ctx context.Context, documentID int64, unsliced int64, createdAt time.Time) error {
-	var sqlText__ string
-	vars__ := q.db.CreateVariablesScope()
-	var queryBuildErrs__ []error
-	collectErr__ := func(s string, err error) string {
-		if err != nil {
-			queryBuildErrs__ = append(queryBuildErrs__, err)
-		}
-		return s
-	}
-	_ = collectErr__
-
-	sqlText__ += "INSERT INTO pending_extraction (chunk_id, scope_id, created_at) "
-	sqlText__ += "SELECT c.id, s.id, "
-	sqlText__ += vars__.CreatePlaceholder("created_at", createdAt)
-	sqlText__ += " "
-	sqlText__ += "FROM documents d "
-	sqlText__ += "JOIN scopes s ON s.partition_id = d.partition_id AND s.extraction_enabled "
-	sqlText__ += "JOIN chunks c ON c.document_id = d.id "
-	sqlText__ += "WHERE d.id = "
-	sqlText__ += vars__.CreatePlaceholder("document_id", documentID)
-	sqlText__ += " "
-	sqlText__ += "AND CASE WHEN s.kind = "
-	sqlText__ += vars__.CreatePlaceholder("unsliced", unsliced)
-	sqlText__ += " "
-	sqlText__ += "THEN s.match_prefix = '' "
-	sqlText__ += "OR EXISTS (SELECT 1 FROM document_tags t "
-	sqlText__ += "WHERE t.document_id = d.id "
-	sqlText__ += "AND substr(t.key || ':' || t.value, 1, length(s.match_prefix)) "
-	sqlText__ += "= s.match_prefix) "
-	sqlText__ += "ELSE EXISTS (SELECT 1 FROM document_tags t "
-	sqlText__ += "WHERE t.document_id = d.id AND t.key = s.key) "
-	sqlText__ += "END "
-	sqlText__ += "ON CONFLICT DO NOTHING; "
-
-	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
-		return buildErr
-	}
-	_, err__ := q.db.Exec(ctx, sqlText__, vars__.QueryArguments()...)
-	return err__
 
 }
 
@@ -599,7 +722,7 @@ func (q *generatedExtractionQueries) InsertPlannedExtractionJobs(ctx context.Con
 	sqlText__ += ", "
 	sqlText__ += vars__.CreatePlaceholder("subject_type", subjectType)
 	sqlText__ += " "
-	sqlText__ += ", json_array_element_text(bc.chunks, 0)::bigint, "
+	sqlText__ += ", json_array_element_text(bc.chunks, 0), "
 	sqlText__ += "convert_to(json_build_object( 'chunks' , bc.chunks, 'scopes' , bs.scopes)::text, 'UTF8' ), "
 	sqlText__ += "0, "
 	sqlText__ += vars__.CreatePlaceholder("now", now)
@@ -610,7 +733,7 @@ func (q *generatedExtractionQueries) InsertPlannedExtractionJobs(ctx context.Con
 	sqlText__ += ", bc.batch_key "
 	sqlText__ += "FROM batch_chunks bc "
 	sqlText__ += "JOIN batch_scopes bs ON bs.batch_key = bc.batch_key "
-	sqlText__ += "ORDER BY bc.partition_id, json_array_element_text(bc.chunks, 0)::bigint "
+	sqlText__ += "ORDER BY bc.partition_id, json_array_element_text(bc.chunks, 0) "
 	sqlText__ += "ON CONFLICT (unique_key) WHERE unique_key IS NOT NULL DO NOTHING "
 	sqlText__ += "RETURNING id; "
 
@@ -680,7 +803,7 @@ func (q *generatedExtractionQueries) InsertPlannedMergeJobs(ctx context.Context,
 	sqlText__ += vars__.CreatePlaceholder("subject_type", subjectType)
 	sqlText__ += " "
 	sqlText__ += ", "
-	sqlText__ += "json_array_element_text(json_agg(chunk_id ORDER BY sequence, document_id, idx, fact_id), 0)::bigint, "
+	sqlText__ += "json_array_element_text(json_agg(chunk_id ORDER BY sequence, document_id, idx, fact_id), 0), "
 	sqlText__ += "convert_to(json_build_object( "
 	sqlText__ += "'scope' , min(scope_id), "
 	sqlText__ += "'conflicts' , json_agg( "
@@ -733,7 +856,7 @@ func (q *generatedExtractionQueries) InsertPlannedMergeJobs(ctx context.Context,
 
 }
 
-func (q *generatedExtractionQueries) SelectConsolidationWork(ctx context.Context) ([]*PendingGroup, error) {
+func (q *generatedExtractionQueries) InsertPlannedPendingExtraction(ctx context.Context, scopes string, partitionID int64, createdAt time.Time) error {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -745,97 +868,44 @@ func (q *generatedExtractionQueries) SelectConsolidationWork(ctx context.Context
 	}
 	_ = collectErr__
 
-	sqlText__ += "SELECT partition_id, partition_key, scope_id, scope_tag_key, scope_tag_value, class FROM ( "
-	sqlText__ += "SELECT f.partition_id AS partition_id, pt.key AS partition_key, "
-	sqlText__ += "f.scope_id AS scope_id, f.scope_tag_key AS scope_tag_key, "
-	sqlText__ += "f.scope_tag_value AS scope_tag_value, f.class AS class "
-	sqlText__ += "FROM facts f "
-	sqlText__ += "JOIN scopes s ON s.id = f.scope_id AND s.consolidation_enabled "
-	sqlText__ += "JOIN partitions pt ON pt.id = f.partition_id "
-	sqlText__ += "WHERE f.consolidated_at IS NULL "
-	sqlText__ += "AND f.refused_reason IS NULL "
-	sqlText__ += "AND f.scope_tag_key <> '' "
-	sqlText__ += "UNION "
-	sqlText__ += "SELECT ob.partition_id, pt.key, ob.scope_id, ob.scope_tag_key, "
-	sqlText__ += "ob.scope_tag_value, ob.class "
-	sqlText__ += "FROM observations ob "
-	sqlText__ += "JOIN scopes s ON s.id = ob.scope_id AND s.consolidation_enabled "
-	sqlText__ += "JOIN partitions pt ON pt.id = ob.partition_id "
-	sqlText__ += "WHERE ob.removals <> 0 "
-	sqlText__ += ") AS held "
-	sqlText__ += "ORDER BY partition_id, scope_id, class, scope_tag_key, scope_tag_value; "
+	sqlText__ += "WITH scopes AS ( "
+	sqlText__ += "SELECT s.id, s.kind, s.key, "
+	sqlText__ += "s.match AS match_key, "
+	sqlText__ += "s.instructions AS extraction_instructions, "
+	sqlText__ += "s.model AS extraction_model, "
+	sqlText__ += "coalesce(s.labels::text, '' ) AS labels "
+	sqlText__ += "FROM jsonb_to_recordset(( "
+	sqlText__ += vars__.CreatePlaceholder("scopes", scopes)
+	sqlText__ += " "
+	sqlText__ += ") ::jsonb) "
+	sqlText__ += "AS s(id text, kind bigint, key text, match text, "
+	sqlText__ += "instructions text, model text, labels jsonb) "
+	sqlText__ += ") "
+	sqlText__ += "INSERT INTO pending_extraction (chunk_id, scope_id, created_at) "
+	sqlText__ += "SELECT c.id, s.id, "
+	sqlText__ += vars__.CreatePlaceholder("created_at", createdAt)
+	sqlText__ += " "
+	sqlText__ += "FROM documents d "
+	sqlText__ += "CROSS JOIN scopes s "
+	sqlText__ += "JOIN chunks c ON c.document_id = d.id "
+	sqlText__ += "WHERE d.partition_id = "
+	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
+	sqlText__ += " "
+	sqlText__ += "AND NOT d.extracted "
+	sqlText__ += "AND (s.match_key = '' "
+	sqlText__ += "OR EXISTS (SELECT 1 FROM document_tags t "
+	sqlText__ += "WHERE t.document_id = d.id AND t.key = s.match_key)) "
+	sqlText__ += "ON CONFLICT DO NOTHING; "
 
 	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
-		return nil, buildErr
+		return buildErr
 	}
-
-	var allRows__ []*PendingGroup
-
-	rowItr__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
-
-	var targets__ []any
-	for row__, err__ := range rowItr__ {
-		if err__ != nil {
-			return nil, err__
-		}
-
-		cols__, err__ := row__.Columns()
-		if err__ != nil {
-			return nil, err__
-		}
-		if targets__ == nil {
-			targets__ = make([]any, len(cols__))
-		}
-
-		var result__ PendingGroup
-
-		for i__, colName__ := range cols__ {
-			switch colName__ {
-
-			case "partition_id":
-				targets__[i__] = &result__.PartitionID
-
-			case "partition_key":
-				targets__[i__] = &result__.PartitionKey
-
-			case "scope_id":
-				targets__[i__] = &result__.ScopeID
-
-			case "scope_tag_key":
-				targets__[i__] = &result__.ScopeTagKey
-
-			case "scope_tag_value":
-				targets__[i__] = &result__.ScopeTagValue
-
-			case "class":
-				targets__[i__] = &result__.Class
-
-			default:
-				if !strings.HasPrefix(colName__, "$$") {
-					return nil, fmt.Errorf("unexpected column %s", colName__)
-				}
-				contextVarTarget__ := modelg.ContextVarsFromContext(ctx).GetScanTarget(colName__[2:])
-				if contextVarTarget__ == nil {
-					var dummy any
-					contextVarTarget__ = &dummy
-				}
-				targets__[i__] = contextVarTarget__
-			}
-		}
-
-		if err := row__.Scan(targets__...); err != nil {
-			return nil, err
-		}
-
-		allRows__ = append(allRows__, &result__)
-
-	}
-
-	return allRows__, nil
+	_, err__ := q.db.Exec(ctx, sqlText__, vars__.QueryArguments()...)
+	return err__
 
 }
 
-func (q *generatedExtractionQueries) SelectPartitionConsolidationWork(ctx context.Context, partitionID int64, scopeID int64) ([]*PendingGroup, error) {
+func (q *generatedExtractionQueries) MarkDocumentsExtracted(ctx context.Context, partitionID int64) error {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -847,23 +917,55 @@ func (q *generatedExtractionQueries) SelectPartitionConsolidationWork(ctx contex
 	}
 	_ = collectErr__
 
+	sqlText__ += "UPDATE documents SET extracted = TRUE "
+	sqlText__ += "WHERE partition_id = "
+	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
+	sqlText__ += " "
+	sqlText__ += "AND NOT extracted; "
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return buildErr
+	}
+	_, err__ := q.db.Exec(ctx, sqlText__, vars__.QueryArguments()...)
+	return err__
+
+}
+
+func (q *generatedExtractionQueries) SelectPartitionConsolidationWork(ctx context.Context, scopes string, partitionID int64) ([]*PendingGroup, error) {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "WITH scopes AS ( "
+	sqlText__ += "SELECT s.id, s.kind, s.key, "
+	sqlText__ += "s.match AS match_key, "
+	sqlText__ += "s.instructions AS extraction_instructions, "
+	sqlText__ += "s.model AS extraction_model, "
+	sqlText__ += "coalesce(s.labels::text, '' ) AS labels "
+	sqlText__ += "FROM jsonb_to_recordset(( "
+	sqlText__ += vars__.CreatePlaceholder("scopes", scopes)
+	sqlText__ += " "
+	sqlText__ += ") ::jsonb) "
+	sqlText__ += "AS s(id text, kind bigint, key text, match text, "
+	sqlText__ += "instructions text, model text, labels jsonb) "
+	sqlText__ += ") "
 	sqlText__ += "SELECT partition_id, partition_key, scope_id, scope_tag_key, scope_tag_value, class FROM ( "
 	sqlText__ += "SELECT f.partition_id AS partition_id, pt.key AS partition_key, "
 	sqlText__ += "f.scope_id AS scope_id, f.scope_tag_key AS scope_tag_key, "
 	sqlText__ += "f.scope_tag_value AS scope_tag_value, f.class AS class "
 	sqlText__ += "FROM facts f "
-	sqlText__ += "JOIN scopes s ON s.id = f.scope_id AND s.consolidation_enabled "
+	sqlText__ += "JOIN scopes s ON s.id = f.scope_id "
 	sqlText__ += "JOIN partitions pt ON pt.id = f.partition_id "
 	sqlText__ += "WHERE f.partition_id = "
 	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
 	sqlText__ += " "
-	sqlText__ += "AND ( "
-	sqlText__ += vars__.CreatePlaceholder("scope_id", scopeID)
-	sqlText__ += " "
-	sqlText__ += "= 0 OR f.scope_id = "
-	sqlText__ += vars__.CreatePlaceholder("scope_id", scopeID)
-	sqlText__ += " "
-	sqlText__ += ") "
 	sqlText__ += "AND f.consolidated_at IS NULL "
 	sqlText__ += "AND f.refused_reason IS NULL "
 	sqlText__ += "AND f.scope_tag_key <> '' "
@@ -871,18 +973,11 @@ func (q *generatedExtractionQueries) SelectPartitionConsolidationWork(ctx contex
 	sqlText__ += "SELECT ob.partition_id, pt.key, ob.scope_id, ob.scope_tag_key, "
 	sqlText__ += "ob.scope_tag_value, ob.class "
 	sqlText__ += "FROM observations ob "
-	sqlText__ += "JOIN scopes s ON s.id = ob.scope_id AND s.consolidation_enabled "
+	sqlText__ += "JOIN scopes s ON s.id = ob.scope_id "
 	sqlText__ += "JOIN partitions pt ON pt.id = ob.partition_id "
 	sqlText__ += "WHERE ob.partition_id = "
 	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
 	sqlText__ += " "
-	sqlText__ += "AND ( "
-	sqlText__ += vars__.CreatePlaceholder("scope_id", scopeID)
-	sqlText__ += " "
-	sqlText__ += "= 0 OR ob.scope_id = "
-	sqlText__ += vars__.CreatePlaceholder("scope_id", scopeID)
-	sqlText__ += " "
-	sqlText__ += ") "
 	sqlText__ += "AND ob.removals <> 0 "
 	sqlText__ += ") AS held "
 	sqlText__ += "ORDER BY partition_id, scope_id, class, scope_tag_key, scope_tag_value; "

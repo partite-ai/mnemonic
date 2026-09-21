@@ -5,14 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"iter"
 	"sync"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/partite-ai/modelg"
 
 	"github.com/partite-ai/optional"
 
@@ -26,8 +20,7 @@ import (
 // the work it claimed and no other. A claim locks the rows it reads and passes
 // over the rows another claimant holds, so two claimants take disjoint work in
 // one pass and neither waits for the other. Nothing here returns
-// [store.ErrSuperseded], which a store returns only where one claimant runs at
-// a time.
+// [store.ErrClaimLost] on a claim it no longer holds.
 //
 // A claimant holds a lock on its own identity, on a connection of its own, for
 // as long as it lives. PostgreSQL releases a lock of a session the moment that
@@ -39,10 +32,9 @@ type claimant struct {
 	store *Store
 	id    int64
 
-	// conn is the connection that holds the lock. The claimant keeps it out of
-	// the pool for as long as it lives, and releasing it is what says the
-	// claimant is gone.
-	conn *pgxpool.Conn
+	// conn is the connection that holds the lock. The claimant keeps it for as
+	// long as it lives, and releasing it is what says the claimant is gone.
+	conn Connection
 
 	// mu guards conn, because Close can run beside the work of any pool.
 	mu sync.Mutex
@@ -55,20 +47,20 @@ type claimant struct {
 // the lock followed it, and a sweep in that moment would forget a claimant that
 // is alive.
 func (s *Store) Claimant(ctx context.Context) (store.Claimant, error) {
-	held, err := s.pool.Acquire(ctx)
+	lockConn, err := s.db.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("open claimant: hold a connection: %w", err)
 	}
 	// The identity and the lock are read on the connection that holds the lock,
 	// because a lock of a session belongs to the connection that takes it.
-	queries := models.NewClaimantQueries(pgxConn{held})
+	queries := models.NewClaimantQueries(lockConn)
 	id, err := queries.NextClaimantID(ctx)
 	if err != nil {
-		held.Release()
+		lockConn.Release()
 		return nil, fmt.Errorf("open claimant: read an identity: %w", err)
 	}
 	if err := queries.HoldClaimant(ctx, id); err != nil {
-		held.Release()
+		lockConn.Release()
 		return nil, fmt.Errorf("open claimant: take the lock of %d: %w", id, err)
 	}
 	if err := s.write(ctx, func(ctx context.Context, c *conn) error {
@@ -76,10 +68,10 @@ func (s *Store) Claimant(ctx context.Context) (store.Claimant, error) {
 		return err
 	}); err != nil {
 		queries.ReleaseClaimant(context.WithoutCancel(ctx), id)
-		held.Release()
+		lockConn.Release()
 		return nil, fmt.Errorf("open claimant: %w", err)
 	}
-	return &claimant{store: s, id: id, conn: held}, nil
+	return &claimant{store: s, id: id, conn: lockConn}, nil
 }
 
 // sweep frees the work of every claimant that is gone, inside the transaction
@@ -93,14 +85,11 @@ func (c *claimant) sweep(ctx context.Context, conn *conn) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	held := inValues(ids)
-	if err := conn.q.schedule.ReleaseSchedulesOfAny(ctx, held); err != nil {
-		return fmt.Errorf("free the periodic work of a claimant that is gone: %w", err)
-	}
-	if err := conn.q.job.ReleaseClaimsOfAny(ctx, held); err != nil {
+	gone := inValues(ids)
+	if err := conn.q.job.ReleaseClaimsOfAny(ctx, gone); err != nil {
 		return fmt.Errorf("free the claims of a claimant that is gone: %w", err)
 	}
-	if err := conn.q.claimant.DeleteClaimants(ctx, held); err != nil {
+	if err := conn.q.claimant.DeleteClaimants(ctx, gone); err != nil {
 		return fmt.Errorf("forget a claimant that is gone: %w", err)
 	}
 	return nil
@@ -108,7 +97,7 @@ func (c *claimant) sweep(ctx context.Context, conn *conn) error {
 
 // holds reports whether this claimant is still open. It writes nothing.
 //
-// A claimant that is gone holds no claim: closing removes its row and frees
+// A claimant that is gone has no claim: closing removes its row and frees
 // what it held, and so does a sweep over the claimants of a process that
 // stopped. A write that is fenced against it therefore commits only while the
 // row stands.
@@ -123,45 +112,26 @@ func (c *claimant) holds(ctx context.Context, conn *conn) error {
 	return nil
 }
 
-// Claim takes the periodic work and the jobs in one transaction, so a claim
-// that fails leaves nothing claimed.
-func (c *claimant) Claim(ctx context.Context, f store.ClaimFilter, n int) ([]store.Schedule, []store.Job, error) {
-	var schedules []store.Schedule
+// Claim takes the jobs in one transaction, so a failed claim takes nothing.
+func (c *claimant) Claim(ctx context.Context, f store.ClaimFilter, n int) ([]store.Job, error) {
 	var jobs []store.Job
 	err := c.store.write(ctx, func(ctx context.Context, conn *conn) error {
-		now := stamp(time.Now())
-		for _, name := range f.Schedules {
-			if len(schedules) >= n {
-				return nil
-			}
-			row, ok, err := found(conn.q.schedule.ClaimSchedule(ctx, c.id, now, name))
-			if err != nil {
-				return fmt.Errorf("claim periodic work: %w", err)
-			}
-			if ok {
-				schedules = append(schedules, scheduleFrom(row))
-			}
-		}
-		if len(schedules) >= n {
-			return nil
-		}
-		want := n - len(schedules)
 		var err error
-		if jobs, err = claimJobs(ctx, conn, c.id, now, f, want); err != nil {
+		if jobs, err = claimJobs(ctx, conn, c.id, stamp(time.Now()), f, n); err != nil {
 			return err
 		}
 		// A claim that came back short has room to take more work, so it looks
 		// for the claimants that are gone and frees what they held. The next
 		// claim takes it.
-		if len(jobs) < want {
+		if len(jobs) < n {
 			return c.sweep(ctx, conn)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return schedules, jobs, nil
+	return jobs, nil
 }
 
 // claimJobs claims up to n jobs that match the filter for one claimant.
@@ -184,7 +154,7 @@ func claimJobs(ctx context.Context, conn *conn, claimant int64, now time.Time, f
 			ID:           store.JobID(r.ID),
 			Partition:    keys[r.PartitionID],
 			Type:         store.JobType(r.Type),
-			Subject:      store.RecordRef{Type: store.RecordType(r.SubjectType), ID: r.SubjectID},
+			Subject:      store.JobSubject{Type: store.RecordType(r.SubjectType), ID: r.SubjectID},
 			Payload:      r.Payload,
 			Attempts:     int(r.Attempts),
 			LastFailedAt: value(r.LastFailedAt),
@@ -254,46 +224,12 @@ func (c *claimant) Abandon(ctx context.Context, j store.Job, reason string) erro
 	})
 }
 
-// FinishSchedule releases the claim and sets the next run.
-func (c *claimant) FinishSchedule(ctx context.Context, s store.Schedule, next time.Time, failure string) error {
-	attempts := 0
-	if failure != "" {
-		attempts = s.Attempts + 1
-	}
-	return c.store.write(ctx, func(ctx context.Context, conn *conn) error {
-		return kept(conn.q.schedule.FinishSchedule(ctx, stamp(next), int64(attempts),
-			stamp(time.Now()), failure, s.Name, c.id))
-	})
-}
-
-// ReleaseSchedule releases the claim on periodic work that did not run, and
-// leaves the rest of the schedule as it is.
-func (c *claimant) ReleaseSchedule(ctx context.Context, s store.Schedule) error {
-	return c.store.write(ctx, func(ctx context.Context, conn *conn) error {
-		return kept(conn.q.schedule.ReleaseSchedule(ctx, s.Name, c.id))
-	})
-}
-
-// scheduleFrom turns a row into a schedule.
-func scheduleFrom(r *models.Schedule) store.Schedule {
-	return store.Schedule{
-		Name:      r.Name,
-		RunAfter:  r.RunAfter,
-		Attempts:  int(r.Attempts),
-		LastRunAt: value(r.LastRunAt),
-		LastError: r.LastError,
-	}
-}
-
 // Close frees the claims this claimant holds, forgets it, and gives up the lock
 // on its identity. It releases the connection that held the lock whether the
 // write succeeded or not, so a claimant that closes never keeps one.
 func (c *claimant) Close(ctx context.Context) error {
 	defer c.release(ctx)
 	return c.store.write(ctx, func(ctx context.Context, conn *conn) error {
-		if err := conn.q.schedule.ReleaseSchedulesOf(ctx, c.id); err != nil {
-			return fmt.Errorf("free the periodic work of this claimant: %w", err)
-		}
 		if err := conn.q.job.ReleaseClaimsOf(ctx, c.id); err != nil {
 			return fmt.Errorf("free the claims of this claimant: %w", err)
 		}
@@ -301,9 +237,9 @@ func (c *claimant) Close(ctx context.Context) error {
 	})
 }
 
-// release gives up the lock on the identity of this claimant and returns its
-// connection to the pool. A claimant that has released holds nothing, and a
-// sweep frees the work it still held.
+// release gives up the lock on the identity of this claimant and gives its
+// connection back. A claimant that has released holds nothing, and a sweep
+// frees the work it still held.
 func (c *claimant) release(ctx context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -311,82 +247,10 @@ func (c *claimant) release(ctx context.Context) {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
-	models.NewClaimantQueries(pgxConn{c.conn}).ReleaseClaimant(ctx, c.id)
+	models.NewClaimantQueries(c.conn).ReleaseClaimant(ctx, c.id)
 	c.conn.Release()
 	c.conn = nil
 }
-
-// A pgxConn runs a query on one connection of the pool, outside any
-// transaction. The lock that says a claimant is alive belongs to a session, so
-// it is taken and given up here rather than through a transaction of the store.
-type pgxConn struct {
-	conn *pgxpool.Conn
-}
-
-func (c pgxConn) Exec(ctx context.Context, query string, args ...any) (modelg.Result, error) {
-	tag, err := c.conn.Exec(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	return commandTag{tag}, nil
-}
-
-func (c pgxConn) Query(ctx context.Context, query string, args ...any) iter.Seq2[modelg.Row, error] {
-	return func(yield func(modelg.Row, error) bool) {
-		rows, err := c.conn.Query(ctx, query, args...)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		defer rows.Close()
-		var names []string
-		for rows.Next() {
-			if !yield(pgxRow{rows: rows, names: &names}, nil) {
-				return
-			}
-		}
-		if err := rows.Err(); err != nil {
-			yield(nil, err)
-		}
-	}
-}
-
-func (c pgxConn) CreateVariablesScope() modelg.QueryVariablesScope {
-	return modelg.NewPostgresQueryVariablesScope()
-}
-
-var _ modelg.DB = pgxConn{}
-
-// A commandTag reports what a statement did.
-type commandTag struct {
-	tag pgconn.CommandTag
-}
-
-func (t commandTag) LastInsertId() (int64, error) {
-	return 0, fmt.Errorf("postgres reports no last insert id")
-}
-
-func (t commandTag) RowsAffected() (int64, error) { return t.tag.RowsAffected(), nil }
-
-// A pgxRow is one row of a query that ran on a connection.
-type pgxRow struct {
-	rows  pgx.Rows
-	names *[]string
-}
-
-func (r pgxRow) Columns() ([]string, error) {
-	if *r.names == nil {
-		held := r.rows.FieldDescriptions()
-		out := make([]string, len(held))
-		for i, f := range held {
-			out[i] = f.Name
-		}
-		*r.names = out
-	}
-	return *r.names, nil
-}
-
-func (r pgxRow) Scan(dest ...any) error { return r.rows.Scan(dest...) }
 
 // found reports whether a query that returns one row found one.
 //

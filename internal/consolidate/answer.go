@@ -149,7 +149,7 @@ func (e *Engine) planWrites(ctx context.Context, p store.Partition, sc store.Sco
 			"mnemonic could not make the actions an answer named for some facts",
 			slog.Int("facts", len(plan.failed)),
 			slog.String("partition", string(p)),
-			slog.Int("scope", int(sc.ID)))
+			slog.String("scope", string(sc.ID)))
 	}
 	trace.Add(ctx, "actions", len(plan.actions))
 	return plan, nil

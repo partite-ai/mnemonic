@@ -3,7 +3,9 @@ package sqlite
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,13 +33,13 @@ func queued(t *testing.T, s *Store) {
 	}
 	enqueue(t, s, store.JobSpec{
 		Type:    store.JobExtract,
-		Subject: store.RecordRef{Type: store.RecordChunk, ID: ids[0]},
+		Subject: store.JobSubject{Type: store.RecordChunk, ID: strconv.FormatInt(ids[0], 10)},
 	})
 }
 
 func claim(t *testing.T, c store.Claimant, n int) []store.Job {
 	t.Helper()
-	_, jobs, err := c.Claim(t.Context(), store.ClaimFilter{}, n)
+	jobs, err := c.Claim(t.Context(), store.ClaimFilter{}, n)
 	if err != nil {
 		t.Fatalf("Claim() = %v", err)
 	}
@@ -62,7 +64,7 @@ func TestAClaimTakesTheWorkThatIsWaiting(t *testing.T) {
 		if j.Partition != "tenant" {
 			t.Errorf("job partition = %q, want tenant", j.Partition)
 		}
-		if j.Subject.Type != store.RecordChunk || j.Subject.ID == 0 {
+		if j.Subject.Type != store.RecordChunk || j.Subject.ID == "" {
 			t.Errorf("job subject = %v, want the chunk it is about", j.Subject)
 		}
 	}
@@ -82,7 +84,7 @@ func TestAClaimTakesOnlyTheTypesItAsksFor(t *testing.T) {
 	c, _ := s.Claimant(t.Context())
 	defer c.Close(t.Context())
 
-	_, jobs, err := c.Claim(t.Context(), store.ClaimFilter{Types: []store.JobType{store.JobEmbed}}, 10)
+	jobs, err := c.Claim(t.Context(), store.ClaimFilter{Types: []store.JobType{store.JobEmbed}}, 10)
 	if err != nil {
 		t.Fatalf("Claim() = %v", err)
 	}
@@ -98,7 +100,7 @@ func TestAClaimTakesOnlyThePartitionsItAsksFor(t *testing.T) {
 	c, _ := s.Claimant(t.Context())
 	defer c.Close(t.Context())
 
-	_, jobs, err := c.Claim(t.Context(), store.ClaimFilter{Partitions: []store.Partition{"other"}}, 10)
+	jobs, err := c.Claim(t.Context(), store.ClaimFilter{Partitions: []store.Partition{"other"}}, 10)
 	if err != nil {
 		t.Fatalf("Claim() = %v", err)
 	}
@@ -107,49 +109,108 @@ func TestAClaimTakesOnlyThePartitionsItAsksFor(t *testing.T) {
 	}
 }
 
-func TestTheNewestClaimantOwnsTheQueue(t *testing.T) {
+// A store holds as many claimants as an application opens, and the work one
+// claimed is work another passes over.
+func TestTwoClaimantsTakeDisjointWork(t *testing.T) {
 	s := open(t)
 	queued(t, s)
 
 	first, _ := s.Claimant(t.Context())
+	defer first.Close(t.Context())
 	held := claim(t, first, 10)
 	if len(held) == 0 {
 		t.Fatal("the first claimant took nothing")
 	}
 
-	// A second process opens, and the first is finished.
 	second, err := s.Claimant(t.Context())
 	if err != nil {
 		t.Fatalf("Claimant() = %v", err)
 	}
 	defer second.Close(t.Context())
-
-	if _, _, err := first.Claim(t.Context(), store.ClaimFilter{}, 10); !errors.Is(err, store.ErrSuperseded) {
-		t.Errorf("Claim() = %v, want ErrSuperseded", err)
+	if got := claim(t, second, 10); len(got) != 0 {
+		t.Errorf("the second claimant took %d jobs, want none: the first holds them", len(got))
 	}
-	// The newest claimant frees what the one before it held.
-	if got := claim(t, second, 10); len(got) != len(held) {
-		t.Errorf("the new claimant took %d jobs, want the %d the old one held", len(got), len(held))
+
+	// What the first claimant releases, the second takes.
+	if err := first.Release(t.Context(), held[0]); err != nil {
+		t.Fatalf("Release() = %v", err)
+	}
+	got := claim(t, second, 10)
+	if len(got) != 1 || got[0].ID != held[0].ID {
+		t.Errorf("the second claimant took %v, want the job the first released", got)
 	}
 }
 
-func TestWorkOfASupersededClaimantIsNotKept(t *testing.T) {
+// A claim outlives the process that took it, so the process that opens next
+// frees the claims of the one that died. It reads them first, and freeing them
+// makes the work claimable again.
+func TestClaimsOfAProcessThatDiedAreReadAndFreed(t *testing.T) {
+	forgetScopes()
+	path := filepath.Join(t.TempDir(), "memory.db")
+
+	// A store whose claimant is never closed stands in for a process that died.
+	dead := openAt(t, path)
+	queued(t, dead)
+	deadClaimant, _ := dead.Claimant(t.Context())
+	held := claim(t, deadClaimant, 10)
+	if len(held) == 0 {
+		t.Fatal("the claimant took nothing")
+	}
+
+	// The process that opens next reads the claims that stand.
+	next := openAt(t, path)
+	left, err := next.ListClaimedJobs(t.Context())
+	if err != nil {
+		t.Fatalf("ListClaimedJobs() = %v", err)
+	}
+	if len(left) != len(held) {
+		t.Fatalf("ListClaimedJobs() = %d jobs, want the %d that were claimed", len(left), len(held))
+	}
+	for i, j := range left {
+		if j.ID != held[i].ID || j.Partition != held[i].Partition {
+			t.Errorf("claimed job %d = %+v, want %+v", i, j, held[i])
+		}
+	}
+
+	freed, err := next.ReleaseAllClaims(t.Context())
+	if err != nil {
+		t.Fatalf("ReleaseAllClaims() = %v", err)
+	}
+	if freed != len(held) {
+		t.Errorf("ReleaseAllClaims() freed %d claims, want the %d that were held", freed, len(held))
+	}
+	if got, err := next.ListClaimedJobs(t.Context()); err != nil || len(got) != 0 {
+		t.Errorf("ListClaimedJobs() = %d, %v, want none after the claims were freed", len(got), err)
+	}
+
+	c, _ := next.Claimant(t.Context())
+	defer c.Close(t.Context())
+	if got := claim(t, c, 10); len(got) != len(held) {
+		t.Errorf("the claimant of the next process took %d jobs, want the %d that were freed",
+			len(got), len(held))
+	}
+}
+
+// Freeing every claim while a claimant of this store works would take that
+// claimant's work away and remove the row it holds, so the call refuses.
+func TestReleaseAllClaimsRefusesWhileAClaimantIsOpen(t *testing.T) {
 	s := open(t)
 	queued(t, s)
+	c, _ := s.Claimant(t.Context())
+	claim(t, c, 10)
 
-	first, _ := s.Claimant(t.Context())
-	held := claim(t, first, 1)
-	second, _ := s.Claimant(t.Context())
-	defer second.Close(t.Context())
-	// The new claimant frees the work of the old one.
-	claim(t, second, 10)
-
-	err := first.Done(t.Context(), held[0], func(context.Context, store.WriteTx) error { return nil })
-	if !errors.Is(err, store.ErrClaimLost) {
-		t.Errorf("Done() = %v, want ErrClaimLost", err)
+	if _, err := s.ReleaseAllClaims(t.Context()); err == nil {
+		t.Error("ReleaseAllClaims() freed the claims of an open claimant, want an error")
 	}
-	if got := count(t, s, `SELECT count(*) FROM jobs WHERE id = ?`, int64(held[0].ID)); got != 1 {
-		t.Error("Done() took work that this claimant no longer held")
+	if got, err := s.ListClaimedJobs(t.Context()); err != nil || len(got) == 0 {
+		t.Errorf("ListClaimedJobs() = %d, %v, want the work that is still claimed", len(got), err)
+	}
+
+	if err := c.Close(t.Context()); err != nil {
+		t.Fatalf("Close() = %v", err)
+	}
+	if _, err := s.ReleaseAllClaims(t.Context()); err != nil {
+		t.Errorf("ReleaseAllClaims() after the close = %v", err)
 	}
 }
 
@@ -162,7 +223,7 @@ func TestDoneWritesTheResultAndTakesTheWorkOut(t *testing.T) {
 
 	err := c.Done(t.Context(), job, func(ctx context.Context, tx store.WriteTx) error {
 		return tx.PutEmbeddings(ctx, []store.RecordEmbedding{{
-			Ref: job.Subject,
+			Ref: recordOf(t, job.Subject),
 			Embedding: store.Embedding{
 				Format: store.EmbeddingFormat{Model: "m", Dimensions: 3},
 				Vector: []float32{1, 2, 3},
@@ -287,7 +348,7 @@ func TestAbandonSetsTheWorkAside(t *testing.T) {
 // A job put back in the queue is the job that was abandoned: the same
 // identity, the same time of creation and the same unique key. The key keeps a
 // second job for the same work out of the queue, so a unique job queued after
-// the requeue writes no second row.
+// the requeue does not write a second row.
 // A job that is released did not run: it keeps its attempts, its last failure
 // and its time to run, and the next claim takes it.
 func TestAReleasedJobRecordsNoAttempt(t *testing.T) {
@@ -332,22 +393,19 @@ func TestAReleasedJobRecordsNoAttempt(t *testing.T) {
 	}
 }
 
-// Work that a dispatcher releases goes back to the queue with no attempt
+// Work that a caller releases goes back to the queue with no attempt
 // counted against it.
 func TestReleasedWorkRecordsNoAttempt(t *testing.T) {
 	s := open(t)
-	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s,
-		extractsWith(&fakeModel{}),
-		mnemonic.WithoutSweeps(),
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
+		extractsWith(&fakeModel{}))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	queued(t, s)
-	q := <-queue
+	q := e
 	extraction := mnemonic.WorkFilter{Types: []mnemonic.WorkType{mnemonic.WorkTypeExtract}}
 
 	for range 3 {
@@ -374,7 +432,7 @@ func TestRequeueRestoresTheJobThatWasAbandoned(t *testing.T) {
 
 	pass := store.JobSpec{
 		Type:    store.JobConsolidate,
-		Subject: store.RecordRef{Type: store.RecordScope, ID: 7},
+		Subject: store.JobSubject{Type: store.RecordScope, ID: "7"},
 		Unique:  true,
 	}
 	enqueue(t, s, pass)
@@ -408,7 +466,7 @@ func TestRequeueRestoresTheJobThatWasAbandoned(t *testing.T) {
 func TestAUniqueKeyDividesTheWorkOfOneSubject(t *testing.T) {
 	s := open(t)
 	queued(t, s)
-	scope := store.RecordRef{Type: store.RecordScope, ID: 7}
+	scope := store.JobSubject{Type: store.RecordScope, ID: "7"}
 	pass := func(key string) store.JobSpec {
 		return store.JobSpec{Type: store.JobConsolidate, Subject: scope, Unique: true, UniqueKey: key}
 	}
@@ -427,14 +485,14 @@ func TestAbandonedWorkKeepsWhenItWasQueuedAndWhenItLastFailed(t *testing.T) {
 	defer c.Close(t.Context())
 	extract := store.ClaimFilter{Types: []store.JobType{store.JobExtract}}
 
-	_, taken, err := c.Claim(t.Context(), extract, 1)
+	taken, err := c.Claim(t.Context(), extract, 1)
 	if err != nil || len(taken) != 1 {
 		t.Fatalf("Claim() = %v, %v", taken, err)
 	}
 	if err := c.Retry(t.Context(), taken[0], "the service was busy", time.Time{}); err != nil {
 		t.Fatalf("Retry() = %v", err)
 	}
-	_, taken, err = c.Claim(t.Context(), extract, 1)
+	taken, err = c.Claim(t.Context(), extract, 1)
 	if err != nil || len(taken) != 1 {
 		t.Fatalf("Claim() = %v, %v", taken, err)
 	}
@@ -481,7 +539,7 @@ func TestTheListOfAbandonedWorkReadsInTheOrderItAsksFor(t *testing.T) {
 	defer c.Close(t.Context())
 	var abandoned []store.JobID
 	for _, kind := range []store.JobType{store.JobExtract, store.JobEmbed} {
-		_, taken, err := c.Claim(t.Context(), store.ClaimFilter{Types: []store.JobType{kind}}, 1)
+		taken, err := c.Claim(t.Context(), store.ClaimFilter{Types: []store.JobType{kind}}, 1)
 		if err != nil || len(taken) != 1 {
 			t.Fatalf("Claim() = %v, %v", taken, err)
 		}
@@ -527,7 +585,7 @@ func TestRequeueOfAUniqueJobTheQueueHoldsFails(t *testing.T) {
 
 	pass := store.JobSpec{
 		Type:    store.JobConsolidate,
-		Subject: store.RecordRef{Type: store.RecordScope, ID: 7},
+		Subject: store.JobSubject{Type: store.RecordScope, ID: "7"},
 		Unique:  true,
 	}
 	enqueue(t, s, pass)
@@ -557,7 +615,7 @@ func TestRequeueOfAUniqueJobTheQueueHoldsFails(t *testing.T) {
 // claimConsolidation claims the one consolidation job the queue holds.
 func claimConsolidation(t *testing.T, c store.Claimant) store.Job {
 	t.Helper()
-	_, taken, err := c.Claim(t.Context(), store.ClaimFilter{Types: []store.JobType{store.JobConsolidate}}, 1)
+	taken, err := c.Claim(t.Context(), store.ClaimFilter{Types: []store.JobType{store.JobConsolidate}}, 1)
 	if err != nil {
 		t.Fatalf("Claim() = %v", err)
 	}
@@ -675,8 +733,7 @@ func TestASystemWriteAndAPartitionWriteCommitTogether(t *testing.T) {
 		if err := tx.DiscardFailedJobs(ctx, []store.JobID{failed.Records[0].ID}); err != nil {
 			return err
 		}
-		if _, err := tx.In("tenant").CreateScope(ctx,
-			store.Scope{Key: "team", Name: "Team"}); err != nil {
+		if _, err := tx.In("tenant").PutDocument(ctx, store.DocumentInput{ExternalID: "team"}); err != nil {
 			return err
 		}
 		return fail
@@ -687,8 +744,8 @@ func TestASystemWriteAndAPartitionWriteCommitTogether(t *testing.T) {
 	if got := count(t, s, `SELECT count(*) FROM failed_jobs`); got != 1 {
 		t.Errorf("%d abandoned jobs after a rollback, want the one that was there", got)
 	}
-	if got := count(t, s, `SELECT count(*) FROM scopes WHERE key = 'team'`); got != 0 {
-		t.Errorf("%d scopes after a rollback, want none", got)
+	if got := count(t, s, `SELECT count(*) FROM documents WHERE external_id = 'team'`); got != 0 {
+		t.Errorf("%d documents after a rollback, want none", got)
 	}
 
 	// The same work, allowed to commit: both writes land.
@@ -700,7 +757,7 @@ func TestASystemWriteAndAPartitionWriteCommitTogether(t *testing.T) {
 		if err := tx.DiscardFailedJobs(ctx, []store.JobID{failed.Records[0].ID}); err != nil {
 			return err
 		}
-		_, err = tx.In("tenant").CreateScope(ctx, store.Scope{Key: "team", Name: "Team"})
+		_, err = tx.In("tenant").PutDocument(ctx, store.DocumentInput{ExternalID: "team"})
 		return err
 	}); err != nil {
 		t.Fatalf("WriteSystem() = %v", err)
@@ -708,146 +765,18 @@ func TestASystemWriteAndAPartitionWriteCommitTogether(t *testing.T) {
 	if got := count(t, s, `SELECT count(*) FROM failed_jobs`); got != 0 {
 		t.Errorf("%d abandoned jobs, want the one discarded", got)
 	}
-	if got := count(t, s, `SELECT count(*) FROM scopes WHERE key = 'team'`); got != 1 {
-		t.Errorf("%d scopes named team, want the one written", got)
+	if got := count(t, s, `SELECT count(*) FROM documents WHERE external_id = 'team'`); got != 1 {
+		t.Errorf("%d documents named team, want the one written", got)
 	}
 }
 
-// A store a claimant fences commits a write only while that claimant owns the
-// queue. Work that a newer claimant has taken over writes nothing behind it,
-// however many times it commits before it finishes.
-func TestAFencedStoreWritesNothingOnceTheClaimantIsSuperseded(t *testing.T) {
-	s := open(t)
-	first, err := s.Claimant(t.Context())
+// recordOf is the record a job subject names, for a test that writes what the
+// work produced.
+func recordOf(t *testing.T, s store.JobSubject) store.RecordRef {
+	t.Helper()
+	ref, err := s.Record()
 	if err != nil {
-		t.Fatalf("Claimant() = %v", err)
+		t.Fatalf("the subject %q names no record: %v", s.ID, err)
 	}
-	fenced := first.FencedStore()
-
-	// The partition is written before the writes below, because no write of a
-	// scope creates one.
-	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.CreatePartition(ctx)
-	}); err != nil {
-		t.Fatalf("CreatePartition() = %v", err)
-	}
-
-	write := func(text string) error {
-		return fenced.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-			_, err := tx.CreateScope(ctx, store.Scope{Key: text, Name: text})
-			return err
-		})
-	}
-
-	// While the claimant owns the queue, a write commits.
-	if err := write("before"); err != nil {
-		t.Fatalf("a write while the claimant owns the queue = %v", err)
-	}
-	if got := count(t, s, `SELECT count(*) FROM scopes WHERE key = 'before'`); got != 1 {
-		t.Fatalf("%d rows of the write before, want the one it made", got)
-	}
-
-	second, err := s.Claimant(t.Context())
-	if err != nil {
-		t.Fatalf("Claimant() = %v", err)
-	}
-	defer second.Close(t.Context())
-
-	// A newer claimant exists, so the write rolls back whole.
-	if err := write("after"); !errors.Is(err, store.ErrSuperseded) {
-		t.Errorf("a write after the claimant was superseded = %v, want ErrSuperseded", err)
-	}
-	if got := count(t, s, `SELECT count(*) FROM scopes WHERE key = 'after'`); got != 0 {
-		t.Errorf("%d rows of the write after, want none", got)
-	}
-
-	// Reads are not fenced.
-	if err := fenced.Read(t.Context(), "tenant", func(ctx context.Context, tx store.ReadTx) error {
-		_, err := tx.Scopes(ctx)
-		return err
-	}); err != nil {
-		t.Errorf("a read through the fenced store = %v, want nil", err)
-	}
-}
-
-// The system writes are fenced as well: a store that fenced one kind of write
-// and not the other would leave a way to write behind a newer claimant.
-func TestAFencedStoreFencesSystemWrites(t *testing.T) {
-	s := open(t)
-	first, err := s.Claimant(t.Context())
-	if err != nil {
-		t.Fatalf("Claimant() = %v", err)
-	}
-	fenced := first.FencedStore()
-	second, err := s.Claimant(t.Context())
-	if err != nil {
-		t.Fatalf("Claimant() = %v", err)
-	}
-	defer second.Close(t.Context())
-
-	err = fenced.WriteSystem(t.Context(), func(context.Context, store.SystemWriteTx) error {
-		return nil
-	})
-	if !errors.Is(err, store.ErrSuperseded) {
-		t.Errorf("a system write after the claimant was superseded = %v, want ErrSuperseded", err)
-	}
-}
-
-// failingSystemWrites is a store whose system writes fail while fail is set,
-// the way they fail on a busy timeout while another write holds the lock.
-type failingSystemWrites struct {
-	*Store
-	fail bool
-}
-
-var errBusy = errors.New("the database is busy")
-
-func (s *failingSystemWrites) WriteSystem(ctx context.Context, fn func(context.Context, store.SystemWriteTx) error) error {
-	if s.fail {
-		return errBusy
-	}
-	return s.Store.WriteSystem(ctx, fn)
-}
-
-// A queue that cannot declare its schedules opens no claimant, so the claimant
-// that owns the queue keeps it. Once the declare succeeds, the queue opens its
-// claimant and takes the queue.
-func TestAQueueThatCannotDeclareItsSchedulesLeavesTheQueueToItsOwner(t *testing.T) {
-	s := open(t)
-	queued(t, s)
-	owner, err := s.Claimant(t.Context())
-	if err != nil {
-		t.Fatalf("Claimant() = %v", err)
-	}
-	defer owner.Close(t.Context())
-
-	failing := &failingSystemWrites{Store: s}
-	queue := make(chan mnemonic.WorkQueue, 1)
-	e, err := mnemonic.New(failing,
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
-	if err != nil {
-		t.Fatalf("New() = %v", err)
-	}
-	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
-	q := <-queue
-
-	failing.fail = true
-	if _, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{}); !errors.Is(err, errBusy) {
-		t.Fatalf("TakeWork() = %v, want the error of the declare", err)
-	}
-	if got := count(t, s, `SELECT count(*) FROM claimants`); got != 1 {
-		t.Errorf("%d claimants, want only the owner", got)
-	}
-	if len(claim(t, owner, 10)) == 0 {
-		t.Error("the owner took nothing, want it to keep the queue")
-	}
-
-	failing.fail = false
-	if _, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{}); err != nil {
-		t.Fatalf("TakeWork() = %v", err)
-	}
-	if _, _, err := owner.Claim(t.Context(), store.ClaimFilter{}, 10); !errors.Is(err, store.ErrSuperseded) {
-		t.Errorf("a claim of the owner after the queue opened its claimant = %v, want ErrSuperseded", err)
-	}
+	return ref
 }

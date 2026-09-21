@@ -17,9 +17,6 @@ func turnChunks(t *testing.T, s *Store, speakers []string, texts []string) []sto
 	t.Helper()
 	var documents []store.DocumentID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.CreatePartition(ctx); err != nil {
-			return err
-		}
 		for i, text := range texts {
 			id, err := tx.PutDocument(ctx, store.DocumentInput{
 				Conversation: "chat",
@@ -157,17 +154,14 @@ func TestSourceChunksBeforeHoldsNothingOfAnotherConversation(t *testing.T) {
 	_ = chunks
 }
 
-// A document that names no speaker holds null in both speaker columns. Reading
+// A document that has no speaker holds null in both speaker columns. Reading
 // one back must leave the speaker unset rather than fail the whole window: a
-// document of several turns names no one speaker, and every extraction of such
+// document of several turns has no one speaker, and every extraction of such
 // a conversation reads the chunks before it.
 func TestSourceChunksBeforeReadADocumentThatNamesNoSpeaker(t *testing.T) {
 	s := open(t)
 	var documents []store.DocumentID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		if err := tx.CreatePartition(ctx); err != nil {
-			return err
-		}
 		for i, text := range []string{"the first session", "the second session"} {
 			id, err := tx.PutDocument(ctx, store.DocumentInput{
 				Conversation: "chat",

@@ -1,49 +1,76 @@
--- name: InsertDocumentPendingExtraction
--- Every chunk of one document waits for the extraction of each enabled scope
--- that selects the document. A sliced scope selects a document that holds a tag
--- with its key. An unsliced scope selects a document that holds a tag that
--- starts with its match prefix, and one whose match prefix is empty selects
--- every document. A row that is there already stands.
+-- name: InsertPlannedPendingExtraction
+-- Every chunk of the documents that a scope selects, among the documents of a
+-- partition that no planning run has read, waits for the extraction of that
+-- scope.
+--
+-- A scope selects a document that holds a tag with the key of its match. An
+-- unsliced scope that states no match selects every document. A row that is
+-- there already stands.
+--
+-- scopes is what the caller was given, as a JSON array of objects. A scope is
+-- not stored, so every statement that matches content against the scopes of a
+-- call reads them from the parameter.
+WITH scopes AS (
+    SELECT json_extract(j.value, '$.id')                     AS id,
+           json_extract(j.value, '$.kind')                   AS kind,
+           json_extract(j.value, '$.key')                    AS key,
+           json_extract(j.value, '$.match')                  AS match_key,
+           json_extract(j.value, '$.instructions')           AS extraction_instructions,
+           json_extract(j.value, '$.model')                  AS extraction_model,
+           coalesce(json_extract(j.value, '$.labels'), '')   AS labels
+    FROM json_each(:scopes) j
+)
 INSERT INTO pending_extraction (chunk_id, scope_id, created_at)
 SELECT c.id, s.id, :created_at
 FROM documents d
-JOIN scopes s ON s.partition_id = d.partition_id AND s.extraction_enabled
+CROSS JOIN scopes s
 JOIN chunks c ON c.document_id = d.id
-WHERE d.id = :document_id
-  AND CASE WHEN s.kind = :unsliced
-           THEN s.match_prefix = ''
-                OR EXISTS (SELECT 1 FROM document_tags t
-                           WHERE t.document_id = d.id
-                             AND substr(t.key || ':' || t.value, 1, length(s.match_prefix))
-                                 = s.match_prefix)
-           ELSE EXISTS (SELECT 1 FROM document_tags t
-                        WHERE t.document_id = d.id AND t.key = s.key)
-      END
+WHERE d.partition_id = :partition_id AND NOT d.extracted
+  AND (s.match_key = ''
+       OR EXISTS (SELECT 1 FROM document_tags t
+                  WHERE t.document_id = d.id AND t.key = s.match_key))
 ON CONFLICT DO NOTHING;
+
+-- name: MarkDocumentsExtracted
+-- The documents of a partition that a planning run has read. No later run reads
+-- them again, and a scope declared afterwards reads them through a backfill.
+UPDATE documents SET extracted = 1
+WHERE partition_id = :partition_id AND NOT extracted;
 
 -- name: InsertBackfillPendingExtraction
 -- Every chunk of the documents that the backfill of one scope covers waits for
--- the extraction of that scope. Those are the documents above the backfill
--- position and above after, and at or below the ingest watermark, that the
--- scope selects in the way of InsertDocumentPendingExtraction. A scope that is
--- not enabled selects none. A row that is there already stands.
+-- the extraction of that scope: the documents a planning run has already read,
+-- said on or after from, that the scope selects in the way of
+-- InsertPlannedPendingExtraction.
+--
+-- A row that is there already stands, so a second call queues nothing new while
+-- the first is still waiting. A backfill keeps no record of how far it reached.
+--
+-- scopes is what the caller was given, as a JSON array of objects. A scope is
+-- not stored, so every statement that matches content against the scopes of a
+-- call reads them from the parameter.
+WITH scopes AS (
+    SELECT json_extract(j.value, '$.id')                     AS id,
+           json_extract(j.value, '$.kind')                   AS kind,
+           json_extract(j.value, '$.key')                    AS key,
+           json_extract(j.value, '$.match')                  AS match_key,
+           json_extract(j.value, '$.instructions')           AS extraction_instructions,
+           json_extract(j.value, '$.model')                  AS extraction_model,
+           coalesce(json_extract(j.value, '$.labels'), '')   AS labels
+    FROM json_each(:scopes) j
+)
 INSERT INTO pending_extraction (chunk_id, scope_id, created_at)
 SELECT c.id, s.id, :created_at
-FROM scopes s
-JOIN documents d ON d.partition_id = s.partition_id
-                AND d.id > max(s.backfill_position, :after)
-                AND d.id <= s.ingest_watermark
+FROM documents d
+CROSS JOIN scopes s
 JOIN chunks c ON c.document_id = d.id
-WHERE s.id = :scope_id AND s.partition_id = :partition_id AND s.extraction_enabled
-  AND CASE WHEN s.kind = :unsliced
-           THEN s.match_prefix = ''
-                OR EXISTS (SELECT 1 FROM document_tags t
-                           WHERE t.document_id = d.id
-                             AND substr(t.key || ':' || t.value, 1, length(s.match_prefix))
-                                 = s.match_prefix)
-           ELSE EXISTS (SELECT 1 FROM document_tags t
-                        WHERE t.document_id = d.id AND t.key = s.key)
-      END
+WHERE d.partition_id = :partition_id AND d.extracted
+--when :from.HasValue
+  AND d.said_at >= :from
+--endwhen
+  AND (s.match_key = ''
+       OR EXISTS (SELECT 1 FROM document_tags t
+                  WHERE t.document_id = d.id AND t.key = s.match_key))
 ON CONFLICT DO NOTHING;
 
 -- name: DeletePendingExtraction
@@ -56,7 +83,7 @@ WHERE chunk_id IN (:chunk_ids!) AND scope_id IN (:scope_ids!);
 -- of its batch on each row. One planning run reads at most limit rows and puts
 -- them in at most batches batches.
 --
--- calls gives each scope the call it shares: the scopes of one partition that
+-- calls gives each scope the call it shares: the scopes of one planning run that
 -- hold the same instructions and the same vocabulary share one, named by the
 -- lowest id among them. A vocabulary that holds nothing is one value however it
 -- was written, and a vocabulary is compared as text whether it was stored as
@@ -85,16 +112,28 @@ WHERE chunk_id IN (:chunk_ids!) AND scope_id IN (:scope_ids!);
 -- kept is the steps of the first batches, and assigned is their rows, each
 -- with the key of its batch, which names the first chunk and the scopes of the
 -- batch.
+-- scopes is what the caller was given, as a JSON array of objects. A scope is
+-- not stored, so every statement that matches content against the scopes of a
+-- call reads them from the parameter.
 WITH RECURSIVE
+scopes AS (
+    SELECT json_extract(j.value, '$.id')                     AS id,
+           json_extract(j.value, '$.kind')                   AS kind,
+           json_extract(j.value, '$.key')                    AS key,
+           json_extract(j.value, '$.match')                  AS match_key,
+           json_extract(j.value, '$.instructions')           AS extraction_instructions,
+           json_extract(j.value, '$.model')                  AS extraction_model,
+           coalesce(json_extract(j.value, '$.labels'), '')   AS labels
+    FROM json_each(:scopes) j
+),
 calls AS MATERIALIZED (
     SELECT id AS scope_id,
            min(id) OVER (
-               PARTITION BY partition_id, extraction_instructions, extraction_model,
+               PARTITION BY extraction_instructions, extraction_model,
                    CASE WHEN CAST(labels AS TEXT) IN ('', '[]', 'null') THEN ''
                         ELSE CAST(labels AS TEXT) END
            ) AS call_id
     FROM scopes
-    WHERE extraction_enabled
 ),
 waiting AS MATERIALIZED (
     SELECT p.chunk_id, p.scope_id, k.call_id, c.document_id, c.idx, c.tokens,
@@ -212,7 +251,7 @@ INSERT INTO jobs (
     partition_id, type, subject_type, subject_id, payload,
     attempts, run_after, created_at, unique_key
 )
-SELECT bc.partition_id, :job_type, :subject_type, json_extract(bc.chunks, '$[0]'),
+SELECT bc.partition_id, :job_type, :subject_type, CAST(json_extract(bc.chunks, '$[0]') AS TEXT),
        CAST(json_object('chunks', json(bc.chunks), 'scopes', json(bs.scopes)) AS BLOB),
        0, :now, :now, bc.batch_key
 FROM batch_chunks bc
@@ -259,7 +298,20 @@ WHERE (fact_id, chunk_id) IN (
 -- One call reads the conflicts of one partition, one scope and one
 -- conversation. The calls are counted in the order each was first read, and the
 -- key of a call is its first conflict.
+-- scopes is what the caller was given, as a JSON array of objects. A scope is
+-- not stored, so every statement that matches content against the scopes of a
+-- call reads them from the parameter.
 WITH
+scopes AS (
+    SELECT json_extract(j.value, '$.id')                     AS id,
+           json_extract(j.value, '$.kind')                   AS kind,
+           json_extract(j.value, '$.key')                    AS key,
+           json_extract(j.value, '$.match')                  AS match_key,
+           json_extract(j.value, '$.instructions')           AS extraction_instructions,
+           json_extract(j.value, '$.model')                  AS extraction_model,
+           coalesce(json_extract(j.value, '$.labels'), '')   AS labels
+    FROM json_each(:scopes) j
+),
 settled AS MATERIALIZED (
     SELECT x.fact_id, x.chunk_id, f.scope_id, d.partition_id, d.conversation,
            row_number() OVER (
@@ -267,7 +319,7 @@ settled AS MATERIALIZED (
            ) AS read_at
     FROM extraction_conflict x
     JOIN facts f ON f.id = x.fact_id
-    JOIN scopes s ON s.id = f.scope_id AND s.extraction_enabled
+    JOIN scopes s ON s.id = f.scope_id
     JOIN chunks c ON c.id = x.chunk_id
     JOIN documents d ON d.id = c.document_id
     WHERE x.job_id IS NULL
@@ -320,7 +372,7 @@ INSERT INTO jobs (
     attempts, run_after, created_at, unique_key
 )
 SELECT min(partition_id), :job_type, :subject_type,
-       json_extract(json_group_array(chunk_id ORDER BY sequence, document_id, idx, fact_id), '$[0]'),
+       CAST(json_extract(json_group_array(chunk_id ORDER BY sequence, document_id, idx, fact_id), '$[0]') AS TEXT),
        CAST(json_object(
            'scope', min(scope_id),
            'conflicts', json_group_array(
@@ -342,46 +394,34 @@ FROM jobs j
 WHERE extraction_conflict.batch_key IS NOT NULL
   AND j.unique_key = extraction_conflict.batch_key;
 
--- name: SelectConsolidationWork
--- The consolidation groups that hold work for a pass, with the partition of
--- each: a fact that no pass has read, or an observation that lost a fact and
--- needs its text written again. A record whose scope was removed holds none,
--- and nothing reads it again. A record of a scope that is not enabled holds
--- none until the scope is enabled again. A fact that holds no scope tag belongs
--- to no group, because no observation can be written from it.
-SELECT partition_id, partition_key, scope_id, scope_tag_key, scope_tag_value, class FROM (
-    SELECT f.partition_id AS partition_id, pt.key AS partition_key,
-           f.scope_id AS scope_id, f.scope_tag_key AS scope_tag_key,
-           f.scope_tag_value AS scope_tag_value, f.class AS class
-    FROM facts f
-    JOIN scopes s ON s.id = f.scope_id AND s.consolidation_enabled
-    JOIN partitions pt ON pt.id = f.partition_id
-    WHERE f.consolidated_at IS NULL
-      AND f.refused_reason IS NULL
-      AND f.scope_tag_key <> ''
-    UNION
-    SELECT ob.partition_id, pt.key, ob.scope_id, ob.scope_tag_key,
-           ob.scope_tag_value, ob.class
-    FROM observations ob
-    JOIN scopes s ON s.id = ob.scope_id AND s.consolidation_enabled
-    JOIN partitions pt ON pt.id = ob.partition_id
-    WHERE ob.removals <> 0
-)
-ORDER BY partition_id, scope_id, class, scope_tag_key, scope_tag_value;
-
 -- name: SelectPartitionConsolidationWork
--- The groups of one partition that hold work for a pass, and of one scope of
--- it where the scope is given. A scope_id of zero takes every scope. The rules
--- are the rules of SelectConsolidationWork.
+-- The groups of one partition that hold work for a pass, among the scopes the
+-- caller was given: a fact that no pass has read, or an observation that lost a
+-- fact and needs its text written again. A record of a scope the caller did not
+-- name holds none, and nothing reads it again until that scope is passed. A
+-- fact that holds no scope tag belongs to no group, because no observation can
+-- be written from it.
+-- scopes is what the caller was given, as a JSON array of objects. A scope is
+-- not stored, so every statement that matches content against the scopes of a
+-- call reads them from the parameter.
+WITH scopes AS (
+    SELECT json_extract(j.value, '$.id')                     AS id,
+           json_extract(j.value, '$.kind')                   AS kind,
+           json_extract(j.value, '$.key')                    AS key,
+           json_extract(j.value, '$.match')                  AS match_key,
+           json_extract(j.value, '$.instructions')           AS extraction_instructions,
+           json_extract(j.value, '$.model')                  AS extraction_model,
+           coalesce(json_extract(j.value, '$.labels'), '')   AS labels
+    FROM json_each(:scopes) j
+)
 SELECT partition_id, partition_key, scope_id, scope_tag_key, scope_tag_value, class FROM (
     SELECT f.partition_id AS partition_id, pt.key AS partition_key,
            f.scope_id AS scope_id, f.scope_tag_key AS scope_tag_key,
            f.scope_tag_value AS scope_tag_value, f.class AS class
     FROM facts f
-    JOIN scopes s ON s.id = f.scope_id AND s.consolidation_enabled
+    JOIN scopes s ON s.id = f.scope_id
     JOIN partitions pt ON pt.id = f.partition_id
     WHERE f.partition_id = :partition_id
-      AND (:scope_id = 0 OR f.scope_id = :scope_id)
       AND f.consolidated_at IS NULL
       AND f.refused_reason IS NULL
       AND f.scope_tag_key <> ''
@@ -389,10 +429,9 @@ SELECT partition_id, partition_key, scope_id, scope_tag_key, scope_tag_value, cl
     SELECT ob.partition_id, pt.key, ob.scope_id, ob.scope_tag_key,
            ob.scope_tag_value, ob.class
     FROM observations ob
-    JOIN scopes s ON s.id = ob.scope_id AND s.consolidation_enabled
+    JOIN scopes s ON s.id = ob.scope_id
     JOIN partitions pt ON pt.id = ob.partition_id
     WHERE ob.partition_id = :partition_id
-      AND (:scope_id = 0 OR ob.scope_id = :scope_id)
       AND ob.removals <> 0
 )
 ORDER BY partition_id, scope_id, class, scope_tag_key, scope_tag_value;
@@ -430,3 +469,38 @@ ON CONFLICT (unique_key) WHERE unique_key IS NOT NULL DO UPDATE
 SET run_after = min(jobs.run_after, excluded.run_after)
 WHERE jobs.claimed_by IS NULL
 RETURNING id;
+
+-- name: DeleteScopeObservations
+-- The observations of one scope. Their facts go with them through the rows
+-- that hold an observation to its facts.
+DELETE FROM observations WHERE scope_id = :scope_id;
+
+-- name: DeleteScopeMergeJobs
+-- The merge jobs that hold a conflict of a fact of one scope. A merge job reads
+-- the facts of one scope, so each of these reads only facts the clear removes.
+-- It runs before the facts go, because the conflicts go with them.
+DELETE FROM jobs
+WHERE id IN (
+    SELECT xc.job_id FROM extraction_conflict xc
+    JOIN facts f ON f.id = xc.fact_id
+    WHERE f.scope_id = :scope_id AND xc.job_id IS NOT NULL
+);
+
+-- name: DeleteScopeExtractionJobs
+-- The extraction jobs that hold a chunk that waits for one scope. A job that
+-- also holds the chunks of another scope goes as well, and the rows of that
+-- scope return to the pending set, so a planner writes their work again.
+DELETE FROM jobs
+WHERE id IN (
+    SELECT job_id FROM pending_extraction
+    WHERE scope_id = :scope_id AND job_id IS NOT NULL
+);
+
+-- name: DeleteScopePendingExtraction
+DELETE FROM pending_extraction WHERE scope_id = :scope_id;
+
+-- name: DeleteScopeFacts
+-- The facts that extraction took from chunks. A fact an application wrote has
+-- no chunk and stays: clearing a scope is what a backfill undoes, and a
+-- backfill reads documents, so it could never write that fact again.
+DELETE FROM facts WHERE scope_id = :scope_id AND chunk_id IS NOT NULL;

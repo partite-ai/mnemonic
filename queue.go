@@ -24,9 +24,9 @@ type FailedWork struct {
 	Type      WorkType
 	Partition Partition
 
-	// Subject is the record the work was about, such as the chunk that
-	// extraction was to read.
-	Subject RecordRef
+	// Subject is what the work was about, such as the chunk that extraction was
+	// to read.
+	Subject WorkSubject
 
 	// Attempts is how many times the work ran before it was given up, and
 	// FailedAt is when that happened. Reason is what the failure said.
@@ -71,17 +71,6 @@ type FailedWorkSearch struct {
 	Partition optional.Optional[Partition]
 }
 
-// A PartitionSort is what a list of partitions is ordered by.
-type PartitionSort int
-
-// PartitionByKey orders a list of partitions by the key of each.
-const PartitionByKey PartitionSort = iota
-
-// A PartitionSearch is what a list of partitions takes: where the page starts,
-// how many partitions it holds, and which way it reads. The search of the
-// parameters matches nothing.
-type PartitionSearch = page.Parameters[PartitionSort]
-
 // FailedWork returns one page of the work that mnemonic gave up on, in the
 // order the search asks for. The zero search reads the oldest first, and a
 // search whose Order is [page.Descending] reads the newest first.
@@ -103,7 +92,7 @@ func (e *Engine) FailedWork(ctx context.Context, s FailedWorkSearch) (page.Set[F
 				ID:        WorkID(f.ID),
 				Type:      WorkType(f.Type),
 				Partition: Partition(f.Partition),
-				Subject:   refOf(f.Subject),
+				Subject:   subjectOf(f.Subject),
 				Attempts:  f.Attempts,
 				FailedAt:  f.FailedAt,
 				Reason:    f.Reason,
@@ -162,47 +151,7 @@ func (e *Engine) DiscardWork(ctx context.Context, ids []WorkID) error {
 	}))
 }
 
-// CreatePartition writes a partition, which is what an application does for a
-// new tenant. A partition holds no scope until the application creates one, and
-// [Engine.CreateScope] is what writes each one.
-//
-// It returns [ErrPartitionExists] when the store already holds that partition,
-// and it writes nothing in that case. No other call creates a partition: an
-// ingest, a written fact and a new scope each return [ErrNotFound] when the
-// partition does not exist, so a mistake in a partition key never writes one.
-func (e *Engine) CreatePartition(ctx context.Context, p Partition) error {
-	return translate(e.store.Write(ctx, store.Partition(p), func(ctx context.Context, tx store.WriteTx) error {
-		return tx.CreatePartition(ctx)
-	}))
-}
-
-// Partitions returns one page of the partitions of the store.
-//
-// A partition holds the memory of one tenant, and [Engine.CreatePartition]
-// writes one. The store holds the key of a partition and nothing else, so this
-// is the list of tenants that the store holds memory for.
-func (e *Engine) Partitions(ctx context.Context, s PartitionSearch) (page.Set[Partition], error) {
-	var out page.Set[Partition]
-	err := e.store.ReadSystem(ctx, func(ctx context.Context, tx store.SystemReadTx) error {
-		held, err := tx.ListPartitions(ctx, parametersOf[store.PartitionSort](s))
-		out = setOf(held, func(p store.Partition) Partition { return Partition(p) })
-		return err
-	})
-	return out, translate(err)
-}
-
-// CountPartitions returns how many partitions the store holds.
-func (e *Engine) CountPartitions(ctx context.Context) (int, error) {
-	var out int
-	err := e.store.ReadSystem(ctx, func(ctx context.Context, tx store.SystemReadTx) error {
-		var err error
-		out, err = tx.CountPartitions(ctx)
-		return err
-	})
-	return out, translate(err)
-}
-
-// DeletePartition removes a partition and everything it holds: its scopes, its
+// DeletePartition removes a partition and everything in it: its
 // documents and the chunks they were cut into, its facts, its observations and
 // the states it archived of them, its entities, and the work that its records
 // were waiting for.
@@ -210,9 +159,9 @@ func (e *Engine) CountPartitions(ctx context.Context) (int, error) {
 // This is how an application forgets a tenant. Nothing of that partition
 // remains, and no other partition is touched.
 //
-// It returns [ErrNotFound] when the store holds no such partition. An
-// application removes a partition that nothing writes to. An ingest that this
-// removal passed fails, because mnemonic writes no partition record on its own.
+// It returns [ErrNotFound] when the store has no such partition. Remove a
+// partition only when nothing is writing to it. Writing the key again recreates
+// the partition, containing only what that write put in it.
 func (e *Engine) DeletePartition(ctx context.Context, p Partition) error {
 	return translate(e.store.WriteSystem(ctx, func(ctx context.Context, tx store.SystemWriteTx) error {
 		return tx.DeletePartition(ctx, store.Partition(p))
@@ -228,4 +177,17 @@ func (s FailedWorkSearch) toStore() store.FailedJobSearch {
 			return store.Partition(p)
 		}),
 	}
+}
+
+// A WorkSubject is what one piece of work is about. It is a record for the work
+// that reads one, and a scope for a consolidation pass, so the identity is
+// text: a record writes its number and a scope writes its own identity.
+type WorkSubject struct {
+	Type RecordType
+	ID   string
+}
+
+// subjectOf turns the subject the store holds into what a caller reads.
+func subjectOf(s store.JobSubject) WorkSubject {
+	return WorkSubject{Type: RecordType(s.Type), ID: s.ID}
 }

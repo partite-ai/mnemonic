@@ -126,7 +126,7 @@ func TestAWindowNarrowsTheSearchByMeaning(t *testing.T) {
 	}
 }
 
-// A chunk holds no time of its own, so a window reads the day the document it
+// A chunk has no time of its own, so a window reads the day the document it
 // came from was said.
 func TestAWindowNarrowsChunksByTheTimeOfTheirDocument(t *testing.T) {
 	s, _ := saidOverTime(t)
@@ -165,7 +165,7 @@ func TestAWindowNarrowsChunksByTheTimeOfTheirDocument(t *testing.T) {
 // not one record counted twice.
 func TestAWindowHoldsItsStartAndStopsShortOfItsEnd(t *testing.T) {
 	_, e := saidOverTime(t)
-	const said = "Bob shipped the scheduler" // said at thisWeek, and holds no period
+	const said = "Bob shipped the scheduler" // said at thisWeek, and has no period
 
 	if got := recalledIn(t, e, mnemonic.TimeWindow{From: thisWeek}); !holdsText(got, said) {
 		t.Errorf("a window from the moment it was said returned %v, want the fact", got)
@@ -182,7 +182,7 @@ func TestARecalledTurnStatesWhoSaidIt(t *testing.T) {
 	s := open(t)
 	e := engineWith(t, s, namedEmbedder{"model", 3}, nil)
 	p := mnemonic.Partition("tenant")
-	prepareIn(t, e, p)
+	prepareIn(t, p)
 
 	said := []struct {
 		text    string

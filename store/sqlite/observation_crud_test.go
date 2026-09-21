@@ -39,11 +39,7 @@ func TestAListOfObservationsPagesFiltersAndSearches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	held, err := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{})
-	if err != nil {
-		t.Fatalf("Scopes() = %v", err)
-	}
-	scope := held.Records[0]
+	scope := scopesOf("tenant")[0]
 	tag := store.Tag{Key: allScopeKey, Value: allScopeValue}
 	fact := factOfChunk(t, s, doc, store.ScopeID(scope.ID), "Bob works on localization")
 
@@ -136,8 +132,7 @@ func TestAnObservationIsReadAndRemovedByIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	held, _ := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{})
-	scope := held.Records[0]
+	scope := scopesOf("tenant")[0]
 	fact := factOfChunk(t, s, doc, store.ScopeID(scope.ID), "Bob works on localization")
 	id := observed(t, s, store.ScopeID(scope.ID), store.Tag{Key: allScopeKey, Value: allScopeValue},
 		store.ClassWorld, "Bob", "Bob works on localization", []store.FactID{fact})
@@ -174,8 +169,7 @@ func TestReconsolidateClearsTheObservationsAndMakesTheFactsPending(t *testing.T)
 	if err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	held, _ := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{})
-	scope := held.Records[0]
+	scope := scopesOf("tenant")[0]
 	read := factOfChunk(t, s, doc, store.ScopeID(scope.ID), "Bob works on localization")
 	refused := factOfChunk(t, s, doc, store.ScopeID(scope.ID), "something a model refused")
 	observed(t, s, store.ScopeID(scope.ID), store.Tag{Key: allScopeKey, Value: allScopeValue},

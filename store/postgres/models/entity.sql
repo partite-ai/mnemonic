@@ -48,12 +48,10 @@ FROM entities WHERE partition_id = :partition_id AND id = ANY(:entity_ids);
 --
 -- pg_trgm scores two names by the share of the three-character windows they
 -- hold in common, and it pads a name itself, so a name of one character still
--- has windows. The match operator applies the floor that the connection sets,
--- which the store keeps loose: mnemonic scores every candidate itself, and a
--- strict floor here would drop a candidate that would have won.
+-- has windows.
+--
+-- The match operator reads a setting of the session, so the probe is a function
+-- that carries its own. The migrations write it, and shapeEntityProbe says why.
 -- The whole row comes back, so a probe costs one statement and not a second one
 -- to read the rows behind the identities.
-SELECT e.* FROM entities e
-WHERE e.partition_id = :partition_id AND e.normalized_name % :name
-ORDER BY similarity(e.normalized_name, :name) DESC, e.id
-LIMIT :limit;
+SELECT * FROM entity_candidates(:partition_id, :name, :limit);

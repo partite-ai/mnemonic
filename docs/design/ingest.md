@@ -341,8 +341,9 @@ its own scope.
 A written fact that no pass selects is stored one time, under no scope, with the
 tags the application supplied. A recall returns it like any other fact.
 Consolidation never reads it, because an observation is written from the facts
-of one scope and this fact belongs to none. A partition that declares no scope,
-or whose scopes are all disabled, keeps every written fact this way.
+of one scope and this fact belongs to none. A partition whose scopes select none
+of what a fact holds keeps every written fact this way, and so does a call that
+passes no scope at all.
 
 This is what the application asked for. It said to remember something, and
 whether any scope distills what it said is a question for the configuration of
@@ -436,11 +437,27 @@ batch with nothing before it.
 
 ### The pending set and the batch that is packed
 
-A chunk waits for extraction in the store, one row for each enabled scope that
-reads it. Ingest writes those rows, and a backfill writes them for the content
-that came before a scope. A row of a scope that is turned off stays in the set,
-and no planner packs it until the scope is on again. `partitioning.md` gives the
-backfill and the scope that is off.
+A chunk waits for extraction in the store, one row for each scope that reads it.
+A planning run writes those rows, from the scopes the application gave it, and a
+backfill writes them for the content that came before a scope.
+
+A document is planned one time. It holds a flag that a planning run sets when it
+queues the work, and a run reads only the documents that hold the flag clear. A
+planning run therefore takes every scope of the partition: a run that took some
+of them would close the documents it read against the rest, and those scopes
+would see that content again only through a backfill. Nothing enforces this.
+
+The flag is set when the work is queued and not when it runs. Work that is
+discarded rather than run leaves the document planned and its content
+unextracted. A job is expected to run, or to be put back in the queue once
+whatever made it fail is fixed. `partitioning.md` gives the backfill.
+
+A planning run takes the scopes it was given as one encoded value, and the
+statement expands them and matches each document against them. Matching is
+set-based: one statement covers every document and every scope, whatever either
+comes to. The rule that decides which scopes select a document therefore lives
+twice, in Go and in the statements of each store, and the two agree by
+inspection rather than by construction.
 
 What a batch holds is decided when a planner packs it, from everything that is
 waiting at that moment. It cannot be decided when the content arrives, because
@@ -695,27 +712,19 @@ Extraction is an LLM call for each run of chunks, and for more than one when
 the scopes of those chunks hold different instructions. Mnemonic therefore does
 not run it inside the ingest call.
 
-The application supplies a worker pool. Mnemonic submits work to it, and the
-application controls the number of goroutines and the shutdown. Mnemonic starts
-no goroutine of its own.
-
-```go
-type WorkerPool interface {
-	Run(task func(ctx context.Context)) error
-}
-```
+The application runs the work. It takes pieces of work off the queue, runs each
+one, and asks again, on the goroutines and at the rate it chooses. Mnemonic
+starts no goroutine of its own. `queue.md` gives the queue and the claim.
 
 The store holds the set of work that is pending. A process that stops with work
 in flight therefore resumes that work on the next run. Mnemonic commits its work
 in units, so a cancelled task loses at most the unit in flight and the store
 still holds the rest as pending.
 
-The ingest call writes the document and its chunks in one write transaction. It
-marks the chunks as pending for extraction, and it puts them in the embedding
-set when the indexing of the document asks for an embedding. The embedding runs
-soon after, on the pool. The extraction waits for the planning that packs it
-into a batch, which `queue.md` runs on a schedule and an application can call
-itself.
+The ingest call writes the document and its chunks in one write transaction, and
+it fans out nothing: it reads no scope and queues no work. A planning run is
+what reads the documents an ingest wrote, matches each one against the scopes
+the application gave it, and queues the work that distills them.
 
 Consolidation runs later, on the triggers that `consolidation.md` gives.
 
@@ -756,7 +765,7 @@ dirty, and the next consolidation pass of its group writes it again from the
 facts that remain. `consolidation.md` gives that pass.
 
 The mark commits with the removal, and no work is queued with it: the marks of a
-group are a set, and the pass of that group drains them. The sweep that plans
+group are a set, and the pass of that group drains them. The planning of
 consolidation queues a pass for every group that holds a mark, so no observation
 is left stale with nothing coming for it. An observation keeps its text until
 that pass runs. A removal is therefore complete at the document, the chunk and

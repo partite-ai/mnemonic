@@ -14,12 +14,9 @@ import (
 )
 
 func (c *conn) enqueue(ctx context.Context, specs []store.JobSpec) error {
-	pid, err := c.partitionID(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return err
-	}
-	if pid == 0 {
-		return fmt.Errorf("queue work: partition %q does not exist", c.partition)
 	}
 	now := stamp(time.Now())
 	for _, spec := range specs {
@@ -72,13 +69,13 @@ func (c *conn) countJobs(ctx context.Context, s store.JobSet) (int, error) {
 	if s.Type == "" || len(s.Subjects) == 0 {
 		return 0, nil
 	}
-	byType := make(map[store.RecordType][]int64)
+	byType := make(map[store.RecordType][]string)
 	for _, ref := range s.Subjects {
 		byType[ref.Type] = append(byType[ref.Type], ref.ID)
 	}
 	var out int64
 	for kind, ids := range byType {
-		n, err := c.q.job.CountJobsOfSubjects(ctx, string(s.Type), string(kind), inValues(ids))
+		n, err := c.q.job.CountJobsOfSubjects(ctx, string(s.Type), string(kind), inNames(ids))
 		if err != nil {
 			return 0, fmt.Errorf("count the work that is left: %w", err)
 		}
@@ -103,7 +100,7 @@ func (c *conn) insertUniqueJob(ctx context.Context, pid int64, spec store.JobSpe
 		string(spec.Type),
 		strconv.FormatInt(pid, 10),
 		string(spec.Subject.Type),
-		strconv.FormatInt(spec.Subject.ID, 10),
+		spec.Subject.ID,
 	}, keySeparator)
 	if spec.UniqueKey != "" {
 		key += keySeparator + spec.UniqueKey

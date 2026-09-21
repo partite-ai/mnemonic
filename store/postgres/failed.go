@@ -27,7 +27,7 @@ func (t *systemTx) ListFailedJobs(ctx context.Context, s store.FailedJobSearch) 
 				ID:        store.JobID(row.ID),
 				Partition: store.Partition(row.PartitionKey),
 				Type:      store.JobType(row.Type),
-				Subject:   store.RecordRef{Type: store.RecordType(row.SubjectType), ID: row.SubjectID},
+				Subject:   store.JobSubject{Type: store.RecordType(row.SubjectType), ID: row.SubjectID},
 				Payload:   row.Payload,
 				Attempts:  int(row.Attempts),
 
@@ -107,37 +107,11 @@ func (t *systemTx) DiscardFailedJobs(ctx context.Context, ids []store.JobID) err
 
 func jobIDs(ids []store.JobID) models.IDs { return models.Identities(ids) }
 
-// ListPartitions returns one page of the partitions the store holds.
-func (t *systemTx) ListPartitions(ctx context.Context, s store.PartitionSearch) (page.Set[store.Partition], error) {
-	var out page.Set[store.Partition]
-	cursor, limit := cursorOf(s.Cursor), limitOf(s.Limit)
-	rows, err := t.conn.q.partition.ListPartitions(ctx, models.PartitionByKey, order(s.Order),
-		cursor, limit)
-	if err != nil {
-		return out, fmt.Errorf("read the partitions of the store: %w", err)
-	}
-	for row := range rows.Rows() {
-		out.Records = append(out.Records, store.Partition(row.Key))
-	}
-	out.Cursor, _ = rows.EndCursor()
-	out.Last = rows.IsLast()
-	return out, nil
-}
-
-// CountPartitions returns how many partitions the store holds.
-func (t *systemTx) CountPartitions(ctx context.Context) (int, error) {
-	n, err := t.conn.q.partition.CountPartitions(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("count the partitions of the store: %w", err)
-	}
-	return int(n), nil
-}
-
 // DeletePartition removes a partition and every record it holds.
 //
 // The keys that name the partition take the records with it, and the triggers
 // on those records take what they carry: the text of an index, and the vectors
-// of an embedding. The failed table holds no key, so the work that partition
+// of an embedding. The failed table has no key, so the work that partition
 // gave up on is removed here.
 func (t *systemTx) DeletePartition(ctx context.Context, p store.Partition) error {
 	ids, err := t.conn.q.partition.DeletePartition(ctx, string(p))

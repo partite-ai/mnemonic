@@ -1,10 +1,10 @@
-// Package scope works out what the scopes of a partition select.
+// Package scope works out what a partition's scopes select.
 //
-// A sliced scope declares one tag key. A document falls in that scope when it
-// carries a tag with the key, and it is processed one time for each value of
-// the key. An unsliced scope declares a match prefix and one fixed tag. A
-// document falls in that scope when one of its tags starts with the prefix, and
-// it is processed one time.
+// A scope selects by one tag key and tags what it produces with another. A
+// document falls in a scope when it has a tag with the key of that scope's
+// match; an unsliced scope with no match takes every document. A sliced scope
+// processes the document once for each value of that key, an unsliced scope
+// once, under its own fixed value.
 package scope
 
 import (
@@ -32,36 +32,40 @@ func New(scopes []store.Scope) *Set {
 	return s
 }
 
-// Scope returns the scope of an identity, and reports whether the Set holds
+// Scope returns the scope for an ID, and reports whether the Set holds
 // it. A scope that was removed while work waited is absent.
 func (s *Set) Scope(id store.ScopeID) (store.Scope, bool) {
 	sc, ok := s.byID[id]
 	return sc, ok
 }
 
-// ExtractionPasses returns the passes that the tags select for the scopes whose
-// extraction is enabled. It is what an ingest and a backfill queue work for.
+// ExtractionPasses returns the passes that the tags select. It is what a
+// planning run and a backfill queue work for.
+//
+// The Set holds the scopes the application supplied for that layer, so a scope
+// with extraction turned off is not in it.
 func (s *Set) ExtractionPasses(tags []store.Tag) []store.ScopePass {
-	return s.passes(tags, func(sc store.Scope) bool { return sc.ExtractionEnabled })
+	return s.passes(tags, func(store.Scope) bool { return true })
 }
 
-// ConsolidationPasses returns the passes that the tags select for the scopes
-// whose consolidation is enabled. It is what a written fact takes a row for: a
-// written fact reaches no extraction, and consolidation is the layer that reads
-// it.
+// ConsolidationPasses returns the passes that the tags select. A fact written
+// by an agent skips extraction, so this is what gives it a row: consolidation
+// is the layer that reads it.
+//
+// The Set holds the scopes for that layer, as with ExtractionPasses.
 func (s *Set) ConsolidationPasses(tags []store.Tag) []store.ScopePass {
-	return s.passes(tags, func(sc store.Scope) bool { return sc.ConsolidationEnabled })
+	return s.passes(tags, func(store.Scope) bool { return true })
 }
 
 // passes returns the passes that the tags select among the scopes that take
 // takes, ordered by scope and then by value.
 //
-// A sliced scope contributes one pass for each distinct value its key holds in
-// the tags, so a document tagged team:engineering and team:ui gets two passes
-// under the Team scope. A key that declares no scope contributes none.
+// A sliced scope gives one pass for each distinct value of its match key, so a
+// document tagged team:engineering and team:ui gets two passes under a scope
+// that matches team. A document with no tag under that key gets no pass.
 //
-// An unsliced scope contributes one pass, of its own value, for a document that
-// its match prefix selects. A prefix that is empty selects every document.
+// An unsliced scope gives one pass, with its own value, for a document its
+// match selects. With no match it selects every document.
 func (s *Set) passes(tags []store.Tag, takes func(store.Scope) bool) []store.ScopePass {
 	var out []store.ScopePass
 	for _, sc := range s.scopes {
@@ -76,7 +80,7 @@ func (s *Set) passes(tags []store.Tag, takes func(store.Scope) bool) []store.Sco
 		}
 		seen := make(map[string]bool)
 		for _, t := range tags {
-			if t.Key != sc.Key || seen[t.Value] {
+			if t.Key != sc.Match || seen[t.Value] {
 				continue
 			}
 			seen[t.Value] = true
@@ -90,15 +94,14 @@ func (s *Set) passes(tags []store.Tag, takes func(store.Scope) bool) []store.Sco
 }
 
 // Tags returns the tags that a record produced by one pass takes from the tags
-// of its source. The tag of the pass itself is always added.
+// of its source.
 //
-// A sliced scope drops what its slice leaves out: the record keeps every tag of
-// its source, minus the tags that hold the key of that scope with another
-// value. A fact from the team:engineering pass therefore drops team:ui and
-// keeps user:bob, so a recall on user:bob still finds it.
+// The record keeps every tag of its source except those with the key of its
+// scope, which the pass's tag replaces. A fact from the engineering pass
+// of a scope keyed team is tagged team:engineering whatever the document had
+// under team, and keeps user:bob, so a recall on user:bob still finds it.
 //
-// An unsliced scope drops nothing. It divides its content by no key, so every
-// tag of the source holds for the record whatever key it carries.
+// Both kinds work the same way.
 //
 // It returns nil for a pass whose scope the Set does not hold.
 func (s *Set) Tags(source []store.Tag, p store.ScopePass) []store.Tag {
@@ -106,19 +109,16 @@ func (s *Set) Tags(source []store.Tag, p store.ScopePass) []store.Tag {
 	if !ok {
 		return nil
 	}
-	sliced := sc.Kind == store.ScopeSliced
 	own := store.Tag{Key: sc.Key, Value: p.Value}
 	out := make([]store.Tag, 0, len(source)+1)
 	seen := make(map[store.Tag]bool, len(source)+1)
 	for _, t := range source {
-		if seen[t] || (sliced && t.Key == sc.Key && t.Value != p.Value) {
+		if seen[t] || t.Key == sc.Key {
 			continue
 		}
 		seen[t] = true
 		out = append(out, t)
 	}
-	if !seen[own] {
-		out = append(out, own)
-	}
+	out = append(out, own)
 	return out
 }

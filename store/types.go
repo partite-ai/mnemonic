@@ -18,7 +18,7 @@ type (
 	FactID        int64
 	ObservationID int64
 	EntityID      int64
-	ScopeID       int64
+	ScopeID       string
 )
 
 // A Tag is a key and a value that the application applies to a document.

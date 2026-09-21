@@ -74,7 +74,7 @@ func (e *Engine) processPendingFactsOfGroup(ctx context.Context, p store.Partiti
 				"mnemonic stopped a consolidation group whose waves consolidated nothing",
 				slog.Int("waves", standstill),
 				slog.String("partition", string(p)),
-				slog.Int("scope", int(sc.ID)))
+				slog.String("scope", string(sc.ID)))
 			return out, page, nil
 		}
 		before := out.Facts

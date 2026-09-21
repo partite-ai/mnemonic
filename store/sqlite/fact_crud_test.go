@@ -86,15 +86,11 @@ func factOfChunk(t *testing.T, s *Store, doc mnemonic.DocumentID, scope store.Sc
 func TestAWrittenFactLandsInEveryScopeItsTagsName(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
-	if _, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"}); err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
-	if _, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "team", Name: "The team"}); err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
+	declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"})
+	declareScope(t, "tenant", mnemonic.Scope{Key: "team", Match: "team"})
 
 	said := time.Date(2026, 3, 14, 12, 0, 0, 0, time.UTC)
-	err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text:       "Bob prefers meetings in the morning",
 		Class:      mnemonic.ClassWorld,
 		ObservedAt: said,
@@ -177,18 +173,18 @@ func TestAWrittenFactLandsInEveryScopeItsTagsName(t *testing.T) {
 func TestAWrittenFactIsRefusedWithoutTextOrClass(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Class: mnemonic.ClassWorld,
 	}); err == nil {
 		t.Error("a fact with no text = nil, want an error")
 	}
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text: "something",
 	}); err == nil {
 		t.Error("a fact of no class = nil, want an error")
 	}
 	// No tag key is reserved, so a key of any shape is written and matched.
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text: "something", Class: mnemonic.ClassWorld,
 		Tags: []mnemonic.Tag{{Key: "$$scope", Value: "all"}},
 	}); err != nil {
@@ -199,11 +195,8 @@ func TestAWrittenFactIsRefusedWithoutTextOrClass(t *testing.T) {
 func TestClearingAScopeLeavesTheFactsAnApplicationWrote(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
-	made, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	made := declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"})
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text: "Bob prefers mornings", Class: mnemonic.ClassWorld,
 		Tags: []mnemonic.Tag{{Key: "user", Value: "bob"}},
 	}); err != nil {
@@ -219,11 +212,11 @@ func TestClearingAScopeLeavesTheFactsAnApplicationWrote(t *testing.T) {
 	}
 	extracted := factOfChunk(t, s, id, store.ScopeID(made.ID), "a fact of a chunk")
 
-	before := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = ?`, int64(made.ID))
+	before := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = ?`, string(made.ID))
 	if before < 2 {
 		t.Fatalf("the scope holds %d facts, want the written one and the extracted one", before)
 	}
-	if err := e.ClearScope(t.Context(), "tenant", made.ID); err != nil {
+	if err := e.ClearScope(t.Context(), "tenant", made); err != nil {
 		t.Fatalf("ClearScope() = %v", err)
 	}
 	if got := count(t, s, `SELECT count(*) FROM facts WHERE id = ?`, int64(extracted)); got != 0 {
@@ -241,7 +234,7 @@ func TestAListOfFactsPagesFiltersAndSearches(t *testing.T) {
 	// Two facts an application wrote, and two that came from a document of a
 	// conversation.
 	for _, text := range []string{"Bob prefers mornings", "Bob speaks Portuguese"} {
-		if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+		if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 			Text: text, Class: mnemonic.ClassWorld,
 			Tags: []mnemonic.Tag{{Key: "user", Value: "bob"}},
 		}); err != nil {
@@ -253,12 +246,7 @@ func TestAListOfFactsPagesFiltersAndSearches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	var scope store.ScopeID
-	if held, err := e.Scopes(t.Context(), "tenant", mnemonic.ScopeSearch{}); err != nil {
-		t.Fatalf("Scopes() = %v", err)
-	} else {
-		scope = store.ScopeID(held.Records[0].ID)
-	}
+	scope := store.ScopeID(scopesOf("tenant")[0].ID)
 	inferred := factOfChunk(t, s, doc, scope, "Bob works on localization")
 	merged := factOfChunk(t, s, doc, scope, "Bob works on something")
 	markMerged(t, s, merged, inferred)
@@ -340,7 +328,7 @@ func TestAListOfFactsPagesFiltersAndSearches(t *testing.T) {
 	}
 }
 
-// A list that names no limit reads a page of the default size, and the page
+// A list that has no limit reads a page of the default size, and the page
 // after it reads the rest.
 func TestAListWithNoLimitReadsAPageOfTheDefaultSize(t *testing.T) {
 	s := open(t)
@@ -376,7 +364,7 @@ func TestAListWithNoLimitReadsAPageOfTheDefaultSize(t *testing.T) {
 func TestAFactIsReadAndRemovedByIdentity(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text: "Bob prefers mornings", Class: mnemonic.ClassWorld,
 	}); err != nil {
 		t.Fatalf("WriteFact() = %v", err)
@@ -416,7 +404,7 @@ func TestAWrittenFactIsEmbeddedInTheCall(t *testing.T) {
 	e := newEngine(t, s,
 		mnemonic.WithEmbedder(namedEmbedder{model: "old", size: 3}),
 		mnemonic.WithPendingEmbedder(namedEmbedder{model: "new", size: 3}))
-	if err := e.WriteFact(t.Context(), "tenant", fact); err != nil {
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), fact); err != nil {
 		t.Fatalf("WriteFact() = %v", err)
 	}
 	facts := count(t, s, `SELECT count(*) FROM facts`)
@@ -434,7 +422,7 @@ func TestAWrittenFactIsEmbeddedInTheCall(t *testing.T) {
 
 	down := open(t)
 	halted := newEngine(t, down, mnemonic.WithEmbedder(&haltingEmbedder{stopped: true}))
-	if err := halted.WriteFact(t.Context(), "tenant", fact); err == nil {
+	if err := halted.WriteFact(t.Context(), "tenant", scopesOf("tenant"), fact); err == nil {
 		t.Error("WriteFact() with an embedder that is down returned no error")
 	}
 	if got := count(t, down, `SELECT count(*) FROM facts`); got != 0 {
@@ -450,19 +438,14 @@ func TestAWrittenFactThatNoScopeTakesIsKept(t *testing.T) {
 	e := newBareEngine(t, s)
 
 	// The partition declares one sliced scope and nothing else, so a fact that
-	// holds no tag of its key selects no pass.
-	if err := e.CreatePartition(t.Context(), "tenant"); err != nil {
-		t.Fatalf("CreatePartition() = %v", err)
-	}
-	if _, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{
-		Name: "per user",
-		Kind: mnemonic.ScopeSliced,
-		Key:  "user",
-	}); err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
+	// has no tag with its key selects nothing.
+	declareScope(t, "tenant", mnemonic.Scope{
+		Kind:  mnemonic.ScopeSliced,
+		Key:   "user",
+		Match: "user",
+	})
 
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text:     "The LP-400 is rated for 5000 labels a day",
 		Class:    mnemonic.ClassWorld,
 		Tags:     []mnemonic.Tag{{Key: "product", Value: "LP-400"}},
@@ -502,7 +485,7 @@ func TestAWrittenFactThatNoScopeTakesIsKept(t *testing.T) {
 		WHERE scope_id IS NOT NULL AND consolidated_at IS NULL`); got != 0 {
 		t.Errorf("%d facts of a scope wait for consolidation, want none", got)
 	}
-	if err := e.PlanConsolidation(t.Context()); err != nil {
+	if err := e.PlanConsolidate(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanConsolidation() = %v", err)
 	}
 	if got := count(t, s, `SELECT count(*) FROM jobs WHERE type = 'consolidate'`); got != 0 {

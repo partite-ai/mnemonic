@@ -1,16 +1,11 @@
 package postgres
 
 import (
-	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/partite-ai/optional"
-
 	"github.com/partite-ai/mnemonic"
-	"github.com/partite-ai/mnemonic/store"
 )
 
 // backfilling returns an engine that runs its work on a pool, with a model
@@ -19,14 +14,12 @@ func backfilling(t *testing.T, s *Store, x *fakeModel) *mnemonic.Engine {
 	t.Helper()
 	e, err := mnemonic.New(s,
 		extractsWith(x),
-		mnemonic.WithExtractionSweep(mnemonic.Schedule{Every: time.Second}),
-		mnemonic.WithWorkers(2),
 		mnemonic.WithWorkFailurePolicy(quiet))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 	return e
 }
 
@@ -50,227 +43,103 @@ func documents(t *testing.T, e *mnemonic.Engine, texts ...string) []mnemonic.Doc
 func TestBackfillReadsTheContentThatCameBeforeTheScope(t *testing.T) {
 	s := open(t)
 	e := backfilling(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world"},
-	))
+		factOut{Text: "Bob moved to Lisbon", Class: "world"}))
 
 	// Three documents, with no scope but the unsliced one. Extraction of the
 	// unsliced scope runs on the pool as they arrive.
 	documents(t, e, "Bob moved to Lisbon.", "Bob paints.", "Bob runs.")
-	waitForIngest(t, s)
+	waitForIngest(t, s, e)
 	before := count(t, s, `SELECT count(*) FROM facts`)
 
-	made, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
-	if err := e.Backfill(t.Context(), "tenant", made.ID, 0); err != nil {
+	made := declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"})
+	if err := e.Backfill(t.Context(), "tenant", made, time.Time{}); err != nil {
 		t.Fatalf("Backfill() = %v", err)
 	}
-	waitForIngest(t, s)
+	waitForIngest(t, s, e)
 
 	// One fact for each of the three documents, in the scope that was added.
 	if got := count(t, s,
-		`SELECT count(*) FROM facts WHERE scope_id = $1`, int64(made.ID)); got != 3 {
+		`SELECT count(*) FROM facts WHERE scope_id = $1`, string(made.ID)); got != 3 {
 		t.Errorf("%d facts of the new scope, want the three documents that came before it", got)
 	}
 	if got := count(t, s, `SELECT count(*) FROM facts`); got != before+3 {
 		t.Errorf("%d facts, want the %d that were there and three more", got, before)
 	}
 
-	// The scope records that it is backfilled, and a second call does nothing.
-	held := storedScope(t, s, made.ID)
-	if held.IngestWatermark == 0 || held.BackfillPosition != held.IngestWatermark {
-		t.Errorf("the scope stands at %d of %d, want a backfill that reached its watermark",
-			held.BackfillPosition, held.IngestWatermark)
-	}
-	if err := e.Backfill(t.Context(), "tenant", made.ID, 0); err != nil {
-		t.Fatalf("Backfill() = %v", err)
-	}
-	waitForIngest(t, s)
-	if got := count(t, s,
-		`SELECT count(*) FROM facts WHERE scope_id = $1`, int64(made.ID)); got != 3 {
-		t.Errorf("%d facts after a second call, want the three that were there", got)
-	}
 }
 
-// From starts the walk above a document, for an application that wants recent
-// content and not a long history.
-func TestBackfillStartsAboveTheDocumentItIsGiven(t *testing.T) {
+// From starts the walk at a day, for an application that wants recent content
+// and not a long history.
+func TestBackfillStartsAtTheDayItIsGiven(t *testing.T) {
 	s := open(t)
 	e := backfilling(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world"},
-	))
-	ids := documents(t, e, "one.", "two.", "three.")
-	waitForIngest(t, s)
-
-	made, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
+		factOut{Text: "Bob moved to Lisbon", Class: "world"}))
+	old := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	recent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, held := range []struct {
+		text string
+		at   time.Time
+	}{{"one.", old}, {"two.", recent}, {"three.", recent}} {
+		if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{
+			Time: held.at,
+			Tags: []mnemonic.Tag{{Key: "user", Value: "bob"}},
+		}, strings.NewReader(held.text)); err != nil {
+			t.Fatalf("Ingest() = %v", err)
+		}
 	}
-	// The history below the second document is left alone.
-	if err := e.Backfill(t.Context(), "tenant", made.ID, ids[1]); err != nil {
+	waitForIngest(t, s, e)
+
+	made := declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"})
+	// The history before the day it starts at is left alone.
+	if err := e.Backfill(t.Context(), "tenant", made, recent); err != nil {
 		t.Fatalf("Backfill() = %v", err)
 	}
-	waitForIngest(t, s)
+	waitForIngest(t, s, e)
 	if got := count(t, s,
-		`SELECT count(*) FROM facts WHERE scope_id = $1`, int64(made.ID)); got != 1 {
-		t.Errorf("%d facts, want the one from the document above the point it started", got)
-	}
-
-	// A second call that names a lower point reads nothing again: the position
-	// only moves forward.
-	if err := e.Backfill(t.Context(), "tenant", made.ID, 0); err != nil {
-		t.Fatalf("Backfill() = %v", err)
-	}
-	waitForIngest(t, s)
-	if got := count(t, s,
-		`SELECT count(*) FROM facts WHERE scope_id = $1`, int64(made.ID)); got != 1 {
-		t.Errorf("%d facts after a call from the beginning, want the one that was there", got)
+		`SELECT count(*) FROM facts WHERE scope_id = $1`, string(made.ID)); got != 2 {
+		t.Errorf("%d facts, want the two said on or after the day it started at", got)
 	}
 }
 
 func TestBackfillPassesOverAChunkTheScopeDoesNotSelect(t *testing.T) {
 	s := open(t)
 	e := backfilling(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world"},
-	))
+		factOut{Text: "Bob moved to Lisbon", Class: "world"}))
 	documents(t, e, "Bob moved to Lisbon.")
-	waitForIngest(t, s)
+	waitForIngest(t, s, e)
 
 	// The documents carry user:bob, and this scope reads a key none of them
 	// holds.
-	made, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "team", Name: "The team"})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
-	if err := e.Backfill(t.Context(), "tenant", made.ID, 0); err != nil {
+	made := declareScope(t, "tenant", mnemonic.Scope{Key: "team", Match: "team"})
+	if err := e.Backfill(t.Context(), "tenant", made, time.Time{}); err != nil {
 		t.Fatalf("Backfill() = %v", err)
 	}
-	waitForIngest(t, s)
+	waitForIngest(t, s, e)
 	if got := count(t, s,
-		`SELECT count(*) FROM facts WHERE scope_id = $1`, int64(made.ID)); got != 0 {
+		`SELECT count(*) FROM facts WHERE scope_id = $1`, string(made.ID)); got != 0 {
 		t.Errorf("%d facts, want none: no chunk carries the key of that scope", got)
-	}
-	held := storedScope(t, s, made.ID)
-	if held.BackfillPosition != held.IngestWatermark || held.IngestWatermark == 0 {
-		t.Errorf("the scope stands at %d of %d, want a walk that reached the watermark",
-			held.BackfillPosition, held.IngestWatermark)
 	}
 }
 
 func TestBackfillOfAnEmptyPartitionDoesNothing(t *testing.T) {
 	s := open(t)
 	e := backfilling(t, s, extracting())
-	made, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
-	if err := e.Backfill(t.Context(), "tenant", made.ID, 0); err != nil {
+	made := declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"})
+	if err := e.Backfill(t.Context(), "tenant", made, time.Time{}); err != nil {
 		t.Fatalf("Backfill() = %v", err)
 	}
-	waitForIngest(t, s)
-	held := storedScope(t, s, made.ID)
-	if held.IngestWatermark != 0 {
-		t.Errorf("the watermark is %d, want none for a partition that holds no document",
-			held.IngestWatermark)
+	waitForIngest(t, s, e)
+	if got := count(t, s, `SELECT count(*) FROM pending_extraction`); got != 0 {
+		t.Errorf("%d chunks wait, want none for a partition that holds no document", got)
 	}
 }
 
-func TestBackfillOfAScopeThatIsNotThereIsNotFound(t *testing.T) {
-	s := open(t)
-	e := backfilling(t, s, extracting())
-	documents(t, e, "Bob moved to Lisbon.")
-	if err := e.Backfill(t.Context(), "tenant", 9999, 0); err == nil {
-		t.Error("Backfill() = nil, want ErrNotFound for a scope that is not there")
-	}
-}
-
-// A reprocess removes the facts of a scope and writes them again, so the count
-// of an entity is what it was: the facts that link to it, and none of the ones
-// the clear removed.
-func TestReprocessLeavesTheCountOfAnEntityAsItWas(t *testing.T) {
-	s := open(t)
-	e := backfilling(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world", Entities: []string{"Bob"}},
-	))
-	made, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{
-		Key: "user", Name: "The user", ExtractionInstructions: "the user's instructions",
-	})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
-	documents(t, e, "Bob moved to Lisbon.")
-	waitForIngest(t, s)
-
-	const mentions = `SELECT mentions FROM entities WHERE normalized_name = 'bob'`
-	const links = `SELECT count(*) FROM fact_entities fe
-		JOIN entities en ON en.id = fe.entity_id WHERE en.normalized_name = 'bob'`
-	before := count(t, s, mentions)
-	if before == 0 || before != count(t, s, links) {
-		t.Fatalf("Bob counts %d mentions over %d facts, want one for each fact", before, count(t, s, links))
-	}
-
-	if err := e.ReprocessScope(t.Context(), "tenant", made.ID); err != nil {
-		t.Fatalf("ReprocessScope() = %v", err)
-	}
-	waitForIngest(t, s)
-	if got := count(t, s, mentions); got != before {
-		t.Errorf("Bob counts %d mentions after a reprocess, want the %d he had", got, before)
-	}
-	if got, want := count(t, s, mentions), count(t, s, links); got != want {
-		t.Errorf("Bob counts %d mentions over %d facts, want one for each fact", got, want)
-	}
-}
-
-func TestReprocessWritesTheFactsOfAScopeAgain(t *testing.T) {
-	s := open(t)
-	e := backfilling(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world"},
-	))
-	made, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{
-		Key: "user", Name: "The user", ExtractionInstructions: "the first instructions",
-	})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
-	documents(t, e, "Bob moved to Lisbon.", "Bob paints.")
-	waitForIngest(t, s)
-	first := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = $1`, int64(made.ID))
-	if first != 2 {
-		t.Fatalf("%d facts of the scope, want the two the ingests produced", first)
-	}
-
-	// The instructions change, which does nothing on its own, and the
-	// reprocess writes the facts again from the content.
-	if _, err := e.UpdateScope(t.Context(), "tenant", made.ID, mnemonic.ScopeUpdate{
-		ExtractionInstructions: optional.Of("the second instructions"),
-	}); err != nil {
-		t.Fatalf("UpdateScope() = %v", err)
-	}
-	if err := e.ReprocessScope(t.Context(), "tenant", made.ID); err != nil {
-		t.Fatalf("ReprocessScope() = %v", err)
-	}
-	waitForIngest(t, s)
-	if got := count(t, s,
-		`SELECT count(*) FROM facts WHERE scope_id = $1`, int64(made.ID)); got != 2 {
-		t.Errorf("%d facts of the scope, want the two that the reprocess wrote", got)
-	}
-	// The facts are new rows: the clear removed the ones that were there.
-	if got := count(t, s,
-		`SELECT count(*) FROM facts WHERE scope_id = $1 AND id <= $2`,
-		int64(made.ID), first); got != 0 {
-		t.Error("a fact of the first pass stands, and a clear removes every one of them")
-	}
-	held := storedScope(t, s, made.ID)
-	if held.BackfillPosition != held.IngestWatermark || held.IngestWatermark == 0 {
-		t.Errorf("the scope stands at %d of %d, want a backfill that reached its watermark",
-			held.BackfillPosition, held.IngestWatermark)
-	}
-}
-
-// A backfill queues its work and returns. The chunks it selects wait in the
-// pending set, the scope records that it is backfilled, and a second call
-// queues nothing, even after the first work has run.
+// A backfill queues the work and returns: the chunks it covers wait in the
+// pending set, and nothing has run when it comes back.
+//
+// A row that is already waiting stands, so a second call while the first has
+// not run queues nothing new. Once that work has run and left the set, a second
+// call queues it again: a backfill does not record how far it reached.
 func TestBackfillQueuesTheWorkAndReturns(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
@@ -281,47 +150,40 @@ func TestBackfillQueuesTheWorkAndReturns(t *testing.T) {
 			t.Fatalf("Ingest() = %v", err)
 		}
 	}
-	made, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
+	// A planning run reads the documents first: a backfill covers what planning
+	// has already passed over.
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+		t.Fatalf("PlanExtract() = %v", err)
 	}
+	made := declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"})
 	waiting := func() int64 {
 		t.Helper()
-		return count(t, s, `SELECT count(*) FROM pending_extraction WHERE scope_id = $1`, int64(made.ID))
+		return count(t, s, `SELECT count(*) FROM pending_extraction WHERE scope_id = $1`, string(made.ID))
 	}
 
-	if err := e.Backfill(t.Context(), "tenant", made.ID, 0); err != nil {
+	if err := e.Backfill(t.Context(), "tenant", made, time.Time{}); err != nil {
 		t.Fatalf("Backfill() = %v", err)
 	}
 	if got := waiting(); got != 3 {
 		t.Errorf("%d chunks wait for the scope, want the three that came before it", got)
 	}
-	held := storedScope(t, s, made.ID)
-	if held.IngestWatermark == 0 || held.BackfillPosition != held.IngestWatermark {
-		t.Errorf("the scope stands at %d of %d, want a backfill that reached its watermark",
-			held.BackfillPosition, held.IngestWatermark)
+	if got := count(t, s, `SELECT count(*) FROM facts`); got != 0 {
+		t.Errorf("%d facts, want none until the work runs", got)
 	}
 
-	// The work runs and leaves the set, and a second call writes it again for
-	// nothing.
-	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		_, err := tx.(*writeTx).conn.Exec(ctx, `DELETE FROM pending_extraction WHERE scope_id = $1`, int64(made.ID))
-		return err
-	}); err != nil {
-		t.Fatalf("take the work out of the set: %v", err)
-	}
-	if err := e.Backfill(t.Context(), "tenant", made.ID, 0); err != nil {
+	// A second call while the work is still waiting queues nothing new.
+	if err := e.Backfill(t.Context(), "tenant", made, time.Time{}); err != nil {
 		t.Fatalf("Backfill() = %v", err)
 	}
-	if got := waiting(); got != 0 {
-		t.Errorf("%d chunks wait after a second call, want none", got)
+	if got := waiting(); got != 3 {
+		t.Errorf("%d chunks wait after a second call, want the three that were there", got)
 	}
 }
 
-// A scope that is not enabled is refused, and neither the store operation nor
-// the call moves its position, so turning it on and backfilling still reads
-// everything.
-func TestABackfillOfAScopeThatIsOffQueuesNothingAndKeepsItsPosition(t *testing.T) {
+// A scope the application does not pass gets no work: a planning run and a
+// backfill read the scopes they are given, so a scope an application stops
+// declaring simply stops being read.
+func TestAScopeThatIsNotPassedTakesNoWork(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{
@@ -329,33 +191,22 @@ func TestABackfillOfAScopeThatIsOffQueuesNothingAndKeepsItsPosition(t *testing.T
 	}, strings.NewReader("Bob moved to Lisbon.")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	made, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
-	switchScope(t, e, made.ID, false)
+	user := mnemonic.Scope{ID: "99", Key: "user", Match: "user"}
 
-	if err := e.Backfill(t.Context(), "tenant", made.ID, 0); !errors.Is(err, mnemonic.ErrScopeDisabled) {
-		t.Errorf("Backfill() = %v, want ErrScopeDisabled", err)
+	// A planning run that does not name it queues nothing for it.
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+		t.Fatalf("PlanExtract() = %v", err)
 	}
-	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.BackfillScope(ctx, store.ScopeID(made.ID), 0)
-	}); err != nil {
-		t.Fatalf("BackfillScope() = %v", err)
-	}
-	if got := count(t, s, `SELECT count(*) FROM pending_extraction WHERE scope_id = $1`, int64(made.ID)); got != 0 {
-		t.Errorf("%d chunks wait for a scope that is off, want none", got)
-	}
-	if held := storedScope(t, s, made.ID); held.BackfillPosition != 0 {
-		t.Errorf("the scope that is off stands at %d, want its position left at zero", held.BackfillPosition)
+	if got := count(t, s, `SELECT count(*) FROM pending_extraction WHERE scope_id = $1`, string(user.ID)); got != 0 {
+		t.Errorf("%d chunks wait for a scope that was not passed, want none", got)
 	}
 
-	switchScope(t, e, made.ID, true)
-	if err := e.Backfill(t.Context(), "tenant", made.ID, 0); err != nil {
+	// A backfill that names it reads what came before it.
+	if err := e.Backfill(t.Context(), "tenant", user, time.Time{}); err != nil {
 		t.Fatalf("Backfill() = %v", err)
 	}
-	if got := count(t, s, `SELECT count(*) FROM pending_extraction WHERE scope_id = $1`, int64(made.ID)); got != 1 {
-		t.Errorf("%d chunks wait once the scope is on, want the chunk that came before it", got)
+	if got := count(t, s, `SELECT count(*) FROM pending_extraction WHERE scope_id = $1`, string(user.ID)); got != 1 {
+		t.Errorf("%d chunks wait once the scope is backfilled, want the chunk that came before it", got)
 	}
 }
 
@@ -365,68 +216,84 @@ func TestABackfillOfAScopeThatIsOffQueuesNothingAndKeepsItsPosition(t *testing.T
 // The consolidation of those facts is other work. These engines hold no
 // consolidation model, so the passes that the planning queues stay in the
 // queue for a process that has one.
-func waitForIngest(t *testing.T, s *Store) {
+func waitForIngest(t *testing.T, s *Store, e *mnemonic.Engine) {
 	t.Helper()
-	waitFor(t, "the extraction of the ingests to be done", func() bool {
+	waitFor(t, e, "the extraction of the ingests to be done", func() bool {
 		return count(t, s, `SELECT count(*) FROM pending_extraction`) == 0 &&
 			count(t, s, `SELECT count(*) FROM jobs WHERE type IN ('extract', 'merge_facts')`) == 0
 	})
 }
 
-// A document that arrives after the scope is written is covered by ingest, so
-// a backfill that runs later must not read it again. Mnemonic sets the
-// watermark when the scope is written, which is what holds that apart.
-func TestBackfillReadsNoDocumentThatArrivedAfterTheScope(t *testing.T) {
+// An application backfills a scope before it declares that scope to its
+// planner, and the two then cover disjoint sets: the backfill takes the
+// documents a planning run has already read, and the planning runs that follow
+// take the rest. No document is read twice, and none is passed over.
+func TestABackfillBeforeTheScopeIsPlannedReadsEachDocumentOneTime(t *testing.T) {
 	s := open(t)
 	e := backfilling(t, s, extracting(
-		factOut{Text: "Bob moved to Lisbon", Class: "world"},
-	))
+		factOut{Text: "Bob moved to Lisbon", Class: "world"}))
 	documents(t, e, "Bob moved to Lisbon.")
-	waitForIngest(t, s)
+	waitForIngest(t, s, e)
 
-	made, err := e.CreateScope(t.Context(), "tenant", mnemonic.ScopeCreateInput{Key: "user", Name: "The user"})
-	if err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
-	// Two more documents arrive before the backfill runs. The scope already
-	// exists, so ingest wrote their pending rows and extraction read them.
-	documents(t, e, "Bob paints.", "Bob runs.")
-	waitForIngest(t, s)
-
-	after := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = $1`, int64(made.ID))
-	if after != 2 {
-		t.Fatalf("%d facts of the scope before the backfill, want the two that ingest covered", after)
-	}
-
-	if err := e.Backfill(t.Context(), "tenant", made.ID, 0); err != nil {
+	// The scope is backfilled while no planning run holds it, and declared
+	// after. The rows the backfill wrote wait for the first run that holds it.
+	user := mnemonic.Scope{ID: "4242", Key: "user", Match: "user"}
+	if err := e.Backfill(t.Context(), "tenant", user, time.Time{}); err != nil {
 		t.Fatalf("Backfill() = %v", err)
 	}
-	waitForIngest(t, s)
-	// The one document that came before the scope, and no second reading of
-	// the two that came after it.
+	declareScope(t, "tenant", user)
+	waitForIngest(t, s, e)
+
+	// Two more documents arrive, and the planning runs that read them hold the
+	// scope, so the backfill has nothing to do with them.
+	documents(t, e, "Bob paints.", "Bob runs.")
+	waitForIngest(t, s, e)
+
 	if got := count(t, s,
-		`SELECT count(*) FROM facts WHERE scope_id = $1`, int64(made.ID)); got != 3 {
-		t.Errorf("%d facts of the scope, want one for each document and no document twice", got)
+		`SELECT count(*) FROM facts WHERE scope_id = $1`, string(user.ID)); got != 3 {
+		t.Errorf("%d facts of the scope, want one for each of the three documents", got)
 	}
 	// The same read a second way: no chunk of the scope holds two facts.
 	if got := count(t, s, `SELECT count(*) FROM (
 		SELECT chunk_id FROM facts WHERE scope_id = $1 AND chunk_id IS NOT NULL
-		GROUP BY chunk_id HAVING count(*) > 1)`, int64(made.ID)); got != 0 {
+		GROUP BY chunk_id HAVING count(*) > 1) AS held`, string(user.ID)); got != 0 {
 		t.Errorf("%d chunks hold more than one fact of the scope, want none", got)
 	}
 }
 
-// storedScope reads a scope as the store holds it, with the state of its
-// backfill, which an engine keeps to itself.
-func storedScope(t *testing.T, s *Store, id mnemonic.ScopeID) store.Scope {
-	t.Helper()
-	var out store.Scope
-	if err := s.Read(t.Context(), "tenant", func(ctx context.Context, tx store.ReadTx) error {
-		var err error
-		out, err = tx.Scope(ctx, store.ScopeID(id))
-		return err
-	}); err != nil {
-		t.Fatalf("Scope() = %v", err)
+// A backfill covers every document a planning run has read, and does not record
+// record of how far it reached. A document that a planning run already covered
+// for this scope is therefore read a second time, and the scope holds two facts
+// of it.
+//
+// This is the cost of holding no state for a scope, and the ordering above is
+// what avoids it.
+func TestBackfillReadsAgainWhatAPlanningRunAlreadyCovered(t *testing.T) {
+	s := open(t)
+	e := backfilling(t, s, extracting(
+		factOut{Text: "Bob moved to Lisbon", Class: "world"}))
+	documents(t, e, "Bob moved to Lisbon.")
+	waitForIngest(t, s, e)
+
+	made := declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"})
+	// Two more documents arrive, and a planning run covers them for the scope
+	// that is declared now.
+	documents(t, e, "Bob paints.", "Bob runs.")
+	waitForIngest(t, s, e)
+
+	after := count(t, s, `SELECT count(*) FROM facts WHERE scope_id = $1`, string(made.ID))
+	if after != 2 {
+		t.Fatalf("%d facts of the scope before the backfill, want the two the planning run covered", after)
 	}
-	return out
+
+	if err := e.Backfill(t.Context(), "tenant", made, time.Time{}); err != nil {
+		t.Fatalf("Backfill() = %v", err)
+	}
+	waitForIngest(t, s, e)
+	// One fact for the document that came before the scope, and a second fact
+	// for each of the two the planning run had covered.
+	if got := count(t, s,
+		`SELECT count(*) FROM facts WHERE scope_id = $1`, string(made.ID)); got != 5 {
+		t.Errorf("%d facts of the scope, want one for the document that came before it and two for each of the rest", got)
+	}
 }

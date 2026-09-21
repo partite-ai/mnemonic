@@ -111,10 +111,6 @@ func (c *conn) putChunks(ctx context.Context, d store.DocumentID, jobs []store.C
 		return err
 	}
 
-	err = c.q.extraction.InsertDocumentPendingExtraction(ctx, int64(d), int64(store.ScopeUnsliced), now)
-	if err != nil {
-		return fmt.Errorf("write the chunks that wait for extraction: %w", err)
-	}
 	for _, j := range jobs {
 		err := c.q.job.InsertDocumentChunkJobs(ctx, pid, string(j.Type),
 			string(store.RecordChunk), j.Payload, now, int64(d))
@@ -356,20 +352,6 @@ func (c *conn) deleteDocumentsByTag(ctx context.Context, t store.Tag) (int, erro
 		return 0, fmt.Errorf("remove the documents of a tag: %w", err)
 	}
 	return int(n), nil
-}
-
-// latestDocumentID returns the highest document identity in the partition,
-// which a scope takes as its ingest watermark.
-func (c *conn) latestDocumentID(ctx context.Context) (store.DocumentID, error) {
-	pid, err := c.partitionID(ctx)
-	if err != nil || pid == 0 {
-		return 0, err
-	}
-	id, err := c.q.document.SelectLatestDocumentID(ctx, pid)
-	if err != nil {
-		return 0, fmt.Errorf("read the highest document identity: %w", err)
-	}
-	return store.DocumentID(id), nil
 }
 
 // tagsOfDocuments returns the tags of each document named, under the document

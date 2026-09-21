@@ -19,12 +19,9 @@ import (
 // putEmbeddings writes the embedding of each record given, in place of the one
 // it holds in the same format.
 func (c *conn) putEmbeddings(ctx context.Context, es []store.RecordEmbedding) error {
-	pid, err := c.partitionID(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return err
-	}
-	if pid == 0 {
-		return fmt.Errorf("write embedding: partition %q does not exist", c.partition)
 	}
 	for _, e := range es {
 		size := len(e.Embedding.Vector)
@@ -49,12 +46,9 @@ func (c *conn) addEmbeddings(ctx context.Context, es []store.TextEmbedding) (int
 	if len(es) == 0 {
 		return 0, nil
 	}
-	pid, err := c.partitionID(ctx)
+	pid, err := c.requirePartition(ctx)
 	if err != nil {
 		return 0, err
-	}
-	if pid == 0 {
-		return 0, fmt.Errorf("write embedding: partition %q does not exist", c.partition)
 	}
 	written := 0
 	for _, e := range es {

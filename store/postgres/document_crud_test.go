@@ -274,11 +274,7 @@ func writtenFact(t *testing.T, s *Store, doc mnemonic.DocumentID, text string) s
 		if len(chunks.Records) == 0 {
 			return errors.New("the document holds no chunk")
 		}
-		scopes, err := tx.Scopes(ctx)
-		if err != nil {
-			return err
-		}
-		made, err := putFacts(ctx, tx, chunks.Records[0].ID, scopes[0].ID, []store.FactInput{{
+		made, err := putFacts(ctx, tx, chunks.Records[0].ID, store.ScopeID(scopesOf("tenant")[0].ID), []store.FactInput{{
 			Text: text, Class: store.ClassWorld, Origin: store.OriginInferred, Tokens: 4,
 		}})
 		if err != nil {
@@ -390,7 +386,7 @@ func TestRemovingAConversationTakesEveryDocumentOfIt(t *testing.T) {
 		t.Errorf("the other conversation lost its document: %v", err)
 	}
 
-	// A conversation that holds nothing is no error.
+	// An empty conversation is not an error.
 	if n, err := e.DeleteConversation(t.Context(), "tenant", "conv-9"); err != nil || n != 0 {
 		t.Errorf("DeleteConversation() of nothing = %d, %v, want 0 and no error", n, err)
 	}

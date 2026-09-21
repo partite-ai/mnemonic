@@ -48,7 +48,7 @@ type Observation struct {
 	// SaidAt is when the newest content under this observation was said. It is
 	// zero where no fact under it carries a date. An observation states what
 	// its facts state, so this is how old what it says is, and the day
-	// consolidation wrote the text is no part of it.
+	// consolidation wrote the text is not part of it.
 	SaidAt time.Time
 }
 

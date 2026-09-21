@@ -3,9 +3,7 @@ package mnemonic
 import (
 	"context"
 	"fmt"
-	"time"
 
-	"github.com/partite-ai/mnemonic/provider"
 	"github.com/partite-ai/mnemonic/store"
 )
 
@@ -22,12 +20,6 @@ const (
 	// later chunks are the ones it leaves out. This is therefore a setting
 	// about what extraction finds and not only about what a call costs.
 	DefaultExtractionBatchTokens = 1000
-)
-
-// How often an engine plans its work when the application sets no schedule.
-const (
-	DefaultExtractionSweep    = 10 * time.Minute
-	DefaultConsolidationSweep = time.Hour
 )
 
 // An ExtractionBatch is the run of chunks that one extraction call reads.
@@ -52,136 +44,40 @@ func DefaultExtractionBatchSize() ExtractionBatch {
 	}
 }
 
-// A Schedule says when periodic work runs.
+// PlanExtract matches the documents of a partition that no planning run has
+// read against the scopes given, packs the chunks that wait into batches, and
+// writes the work that reads each one. It turns the conflicts that are ready
+// into merge work as well.
 //
-// The times are fixed points of the clock and not a wait after the last run,
-// so a run that is slow moves no later run. A tick that arrives while a run is
-// in flight is dropped, and a run that spans several ticks makes none of them
-// up: the next run is the first tick after it finished.
-type Schedule struct {
-	// Every is the length between two ticks, and a zero Every turns the work
-	// off: the engine neither declares the schedule nor runs it, and the
-	// application calls the operation itself.
-	Every time.Duration
-}
-
-// next returns the first tick after t. It is called only for a schedule that
-// is on.
-func (s Schedule) next(t time.Time) time.Time {
-	return t.Truncate(s.Every).Add(s.Every)
-}
-
-// sweeps reports whether this engine runs one kind of periodic work.
-func (e *Engine) sweeps(t WorkType) bool {
-	switch t {
-	case WorkTypePlanExtraction:
-		return e.extractSweep.Every > 0
-	case WorkTypePlanConsolidation:
-		return e.consolidateSweep.Every > 0
-	}
-	return false
-}
-
-// schedule returns the schedule of one kind of periodic work.
-func (e *Engine) schedule(t WorkType) Schedule {
-	if t == WorkTypePlanConsolidation {
-		return e.consolidateSweep
-	}
-	return e.extractSweep
-}
-
-// declareSchedules writes the schedules of the periodic work this engine runs.
-// A schedule that another process declared stands with the time it holds.
-func (e *Engine) declareSchedules(ctx context.Context) error {
-	var names []string
-	for _, t := range []WorkType{WorkTypePlanExtraction, WorkTypePlanConsolidation} {
-		if e.sweeps(t) {
-			names = append(names, string(t))
-		}
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	now := time.Now()
-	return e.store.WriteSystem(ctx, func(ctx context.Context, tx store.SystemWriteTx) error {
-		for _, name := range names {
-			if err := tx.EnsureSchedule(ctx, name, now); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// sweep runs one piece of periodic work and sets its next run.
+// Pass every scope of the partition. A document is matched once and then
+// marked, so a call that omits a scope shuts those documents out of it, and
+// only [Engine.Backfill] can reach them afterwards.
 //
-// The next run is the first tick after this one finished, so the ticks that
-// went by while it ran are dropped rather than made up. One run plans
-// everything that waits, so no run asks for another at once.
+// So backfill a new scope before its first run here; [Engine.Backfill] explains
+// why.
 //
-// A run that failed goes to the failure policy, as a job does, and waits for
-// what the policy returns when that is further off than the next tick. A
-// schedule is never abandoned: the row is what runs the work, so an abandon
-// waits for the next tick.
-func (e *Engine) sweep(ctx context.Context, w WorkItem) error {
-	err := e.runSweep(ctx, w.Type)
-	now := time.Now()
-	next := e.schedule(w.Type).next(now)
-	failure := ""
-	if err != nil {
-		if e.aborted() {
-			// A close ended the run, and it releases the schedule.
-			return nil
-		}
-		failure = err.Error()
-		action := e.policy(ctx, WorkFailure{
-			Type:     w.Type,
-			Attempts: w.schedule.Attempts,
-			Refused:  provider.Refused(err),
-			Err:      err,
-		})
-		if after := now.Add(action.after); !action.abandon && after.After(next) {
-			next = after
-		}
-	}
-	return w.claim.FinishSchedule(ctx, w.schedule, next, failure)
-}
-
-// runSweep does the work of one sweep.
-func (e *Engine) runSweep(ctx context.Context, t WorkType) error {
-	if t == WorkTypePlanConsolidation {
-		return e.planConsolidation(ctx)
-	}
-	return e.planExtraction(ctx)
-}
-
-// PlanExtraction packs the chunks that wait for extraction into batches and
-// writes the work that reads each one, and turns the conflicts that are ready
-// into merge work.
-//
-// An engine plans this on a schedule. An application that turned the schedules
-// off calls it: an ingest leaves its chunks waiting, this packs what is
-// waiting, and the pool reads the batches. `ingest.md` gives the batch. A chunk
-// that waits for a scope that is not enabled stays in the set, and so does a
-// conflict of such a scope.
+// An engine plans nothing by itself, so the application calls this: an ingest
+// leaves its chunks waiting, this packs them, and the work it writes is taken
+// with [Engine.TakeWork]. `ingest.md` describes the batching.
 //
 // One call packs everything that waits.
-func (e *Engine) PlanExtraction(ctx context.Context) error {
-	return e.planExtraction(ctx)
+func (e *Engine) PlanExtract(ctx context.Context, p Partition, scopes []Scope) error {
+	return e.planExtraction(ctx, p, scopes)
 }
 
-// PlanConsolidation queues a pass over every enabled scope that holds a fact no
-// pass has read, or an observation that lost a fact.
+// PlanConsolidate queues a pass over every group of a partition that holds a
+// fact no pass has read, or an observation that lost a fact, among the scopes
+// given.
 //
 // A removal marks the observations that held what it removed and queues no
-// work, so this is what writes those observations again. An engine plans this
-// on a schedule. An application that turned the schedules off calls it, or
-// calls [Engine.Consolidate] for one partition of its own.
+// work, so this is what rewrites those observations. An engine plans nothing by
+// itself, so the application calls this.
 //
-// The passes run on the pool, one for each scope, and a scope that already has
-// a pass in the queue takes no second one.
-func (e *Engine) PlanConsolidation(ctx context.Context) error {
-	return e.planConsolidation(ctx)
+// It queues one pass for each group with work to do, and skips a group that
+// already has a pass queued. The passes are taken with [Engine.TakeWork].
+func (e *Engine) PlanConsolidate(ctx context.Context, p Partition, scopes []Scope) error {
+	_, err := e.queuePasses(ctx, p, scopes)
+	return err
 }
 
 // planExtraction packs the pending set into batches and the conflicts that are
@@ -189,36 +85,21 @@ func (e *Engine) PlanConsolidation(ctx context.Context) error {
 //
 // The store packs both in its own queries, and one run packs the whole of
 // both sets.
-func (e *Engine) planExtraction(ctx context.Context) error {
-	err := e.store.WriteSystem(ctx, func(ctx context.Context, tx store.SystemWriteTx) error {
+func (e *Engine) planExtraction(ctx context.Context, p Partition, scopes []Scope) error {
+	held, err := storeScopes(scopes)
+	if err != nil {
+		return err
+	}
+	err = e.store.Write(ctx, store.Partition(p), func(ctx context.Context, tx store.WriteTx) error {
 		_, err := tx.PlanExtraction(ctx, store.ExtractionPlan{
 			Chunks: e.extractBatch.Chunks,
 			Tokens: e.extractBatch.Tokens,
-		})
+		}, held)
 		if err != nil {
 			return fmt.Errorf("pack the chunks that wait for extraction: %w", err)
 		}
-		if _, err := tx.PlanMerges(ctx); err != nil {
+		if _, err := tx.PlanMerges(ctx, held); err != nil {
 			return fmt.Errorf("pack the conflicts that are ready to decide: %w", err)
-		}
-		return nil
-	})
-	return translate(err)
-}
-
-// planConsolidation queues a pass over every consolidation group that holds
-// work.
-//
-// A group holds work where a fact of it waits for its first pass, and where an
-// observation of it lost a fact. A removal marks such an observation, and the
-// pass that this queues is what writes its text again. The store finds the
-// groups and writes the jobs in its own statements, and one run covers every
-// group of every partition.
-func (e *Engine) planConsolidation(ctx context.Context) error {
-	err := e.store.WriteSystem(ctx, func(ctx context.Context, tx store.SystemWriteTx) error {
-		_, err := tx.PlanConsolidation(ctx)
-		if err != nil {
-			return fmt.Errorf("queue the passes of the groups that hold work: %w", err)
 		}
 		return nil
 	})

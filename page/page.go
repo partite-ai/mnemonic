@@ -26,7 +26,7 @@ const (
 // every record, in the order that the sort of its zero value gives.
 //
 // S is the set of things one kind of record can be ordered by, such as
-// [github.com/partite-ai/mnemonic/store.ScopeSort].
+// [github.com/partite-ai/mnemonic/store.FactSort].
 type Parameters[S any] struct {
 	// Cursor is where the page starts: the cursor that the page before it
 	// ended on. An empty Cursor starts at the first record.
@@ -54,7 +54,7 @@ type Set[T any] struct {
 	Records []T
 
 	// Cursor is where this page ends, which is what the page after it starts
-	// from. It is empty for a page that holds no records.
+	// from. It is empty for a page that has no records.
 	Cursor string
 
 	// Last is true when no page follows this one.

@@ -93,9 +93,32 @@ func ingestOne(t *testing.T, e *mnemonic.Engine, text string) {
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{}, strings.NewReader(text)); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
+}
+
+// startWork takes the work that is waiting and runs it on goroutines of its
+// own. An engine runs no work, so this is the test standing in for the loop an
+// application runs, and it returns once every piece it took has finished.
+func startWork(t *testing.T, e *mnemonic.Engine, n int) func() {
+	t.Helper()
+	items, err := e.TakeWork(t.Context(), n, mnemonic.WorkFilter{})
+	if err != nil {
+		t.Fatalf("TakeWork() = %v", err)
+	}
+	if len(items) == 0 {
+		t.Fatal("no work was waiting")
+	}
+	var wg sync.WaitGroup
+	for _, item := range items {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			item.Run(context.WithoutCancel(t.Context()), scopesOf("tenant"))
+		}()
+	}
+	return wg.Wait
 }
 
 // A close that does not wait ends the work in flight and gives it back to the
@@ -107,14 +130,14 @@ func TestACloseThatDoesNotWaitGivesTheWorkBack(t *testing.T) {
 	var f failures
 	e, err := mnemonic.New(s,
 		extractsWith(m),
-		mnemonic.WithoutSweeps(),
-		mnemonic.WithWorkers(1),
 		mnemonic.WithWorkFailurePolicy(f.policy))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
-	prepare(t, e)
+	prepare(t)
 	ingestOne(t, e, "Bob moved to Lisbon.")
+	ran := startWork(t, e, 1)
+	defer ran()
 	m.wait(t)
 
 	if err := e.Close(false); err != nil {
@@ -138,18 +161,15 @@ func TestWorkThatOutlivesACloseCommitsNothing(t *testing.T) {
 	s := open(t)
 	m := newHeldModel(true)
 	var f failures
-	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s,
 		extractsWith(m),
-		mnemonic.WithoutSweeps(),
-		mnemonic.WithWorkFailurePolicy(f.policy),
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }))
+		mnemonic.WithWorkFailurePolicy(f.policy))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
-	prepare(t, e)
+	prepare(t)
 	ingestOne(t, e, "Bob moved to Lisbon.")
-	q := <-queue
+	q := e
 	items, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{
 		Types: []mnemonic.WorkType{mnemonic.WorkTypeExtract},
 	})
@@ -157,7 +177,7 @@ func TestWorkThatOutlivesACloseCommitsNothing(t *testing.T) {
 		t.Fatalf("TakeWork() = %d items, %v, want the one batch", len(items), err)
 	}
 	ran := make(chan error, 1)
-	go func() { ran <- items[0].Run(context.WithoutCancel(t.Context())) }()
+	go func() { ran <- items[0].Run(context.WithoutCancel(t.Context()), scopesOf("tenant")) }()
 	m.wait(t)
 
 	if err := e.Close(false); err != nil {
@@ -190,14 +210,14 @@ func TestAGracefulCloseWaitsForTheWorkInFlight(t *testing.T) {
 	var f failures
 	e, err := mnemonic.New(s,
 		extractsWith(m),
-		mnemonic.WithoutSweeps(),
-		mnemonic.WithWorkers(2),
 		mnemonic.WithWorkFailurePolicy(f.policy))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
-	prepare(t, e)
+	prepare(t)
 	ingestOne(t, e, "Bob moved to Lisbon.")
+	ran := startWork(t, e, 1)
+	defer ran()
 	m.wait(t)
 
 	closed := make(chan error, 1)
@@ -208,13 +228,10 @@ func TestAGracefulCloseWaitsForTheWorkInFlight(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 
-	// A second batch waits while the close does, and the free worker takes
-	// none of it. The dispatcher asks for work every two seconds.
+	// A closing engine hands out no more work, so a second batch waits.
 	ingestOne(t, e, "Jane moved to Porto.")
-	select {
-	case <-m.started:
-		t.Fatal("a closing engine took new work")
-	case <-time.After(3 * time.Second):
+	if _, err := e.TakeWork(t.Context(), 1, mnemonic.WorkFilter{}); !errors.Is(err, mnemonic.ErrClosed) {
+		t.Errorf("TakeWork() while closing = %v, want ErrClosed", err)
 	}
 
 	close(m.release)

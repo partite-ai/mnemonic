@@ -188,7 +188,7 @@ func (q *generatedJobQueries) ClaimJobs(ctx context.Context, claimantID int64, n
 
 }
 
-func (q *generatedJobQueries) CountJobsOfSubjects(ctx context.Context, type_ string, subjectType string, subjectIDs IDs) (int64, error) {
+func (q *generatedJobQueries) CountJobsOfSubjects(ctx context.Context, type_ string, subjectType string, subjectIDs Names) (int64, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -589,7 +589,7 @@ func (q *generatedJobQueries) InsertJob(ctx context.Context, params *JobCreatePa
 
 }
 
-func (q *generatedJobQueries) InsertUniqueJob(ctx context.Context, partitionID int64, type_ string, subjectType string, subjectID int64, payload []byte, runAfter time.Time, createdAt time.Time, uniqueKey string) (*Job, error) {
+func (q *generatedJobQueries) InsertUniqueJob(ctx context.Context, partitionID int64, type_ string, subjectType string, subjectID string, payload []byte, runAfter time.Time, createdAt time.Time, uniqueKey string) (*Job, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error

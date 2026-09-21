@@ -67,13 +67,13 @@ func (w *windowExtractor) Ask(ctx context.Context, r *model.Request, into any) (
 // second arrives. The second batch reads the first turn as background, so a
 // claim that runs across the two is whole in it, and the fact it writes may be
 // a second version of what the first call wrote.
-func twoTurns(t *testing.T, x *windowExtractor) (*Store, *mnemonic.Engine, mnemonic.WorkQueue) {
+func twoTurns(t *testing.T, x *windowExtractor) (*Store, *mnemonic.Engine, *mnemonic.Engine) {
 	t.Helper()
 	return twoTurnsUnder(t, x, quiet)
 }
 
 // twoTurnsUnder is twoTurns with a failure policy of the caller's choosing.
-func twoTurnsUnder(t *testing.T, x *windowExtractor, policy mnemonic.WorkFailurePolicy) (*Store, *mnemonic.Engine, mnemonic.WorkQueue) {
+func twoTurnsUnder(t *testing.T, x *windowExtractor, policy mnemonic.WorkFailurePolicy) (*Store, *mnemonic.Engine, *mnemonic.Engine) {
 	t.Helper()
 	s, e, q, ingest := aConversationUnder(t, x, policy)
 	for _, turn := range theTurns() {
@@ -85,9 +85,9 @@ func twoTurnsUnder(t *testing.T, x *windowExtractor, policy mnemonic.WorkFailure
 
 // runExtractionWork packs what is waiting, takes the extraction work and runs
 // it.
-func runExtractionWork(t *testing.T, e *mnemonic.Engine, q mnemonic.WorkQueue, want int) []mnemonic.WorkItem {
+func runExtractionWork(t *testing.T, e *mnemonic.Engine, q *mnemonic.Engine, want int) []mnemonic.WorkItem {
 	t.Helper()
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 	items, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{
@@ -100,7 +100,7 @@ func runExtractionWork(t *testing.T, e *mnemonic.Engine, q mnemonic.WorkQueue, w
 		t.Fatalf("took %d pieces of extraction work, want %d", len(items), want)
 	}
 	for _, item := range items {
-		if err := item.Run(t.Context()); err != nil {
+		if err := item.Run(t.Context(), scopesOf("tenant")); err != nil {
 			t.Fatalf("Run() = %v", err)
 		}
 	}
@@ -123,32 +123,29 @@ func theTurns() []turn {
 
 // aConversation returns the store, the queue of the work that ingest leaves,
 // and a function that ingests one turn.
-func aConversation(t *testing.T, x *windowExtractor, opts ...mnemonic.Option) (*Store, *mnemonic.Engine, mnemonic.WorkQueue, func(turn)) {
+func aConversation(t *testing.T, x *windowExtractor, opts ...mnemonic.Option) (*Store, *mnemonic.Engine, *mnemonic.Engine, func(turn)) {
 	t.Helper()
 	return aConversationUnder(t, x, quiet, opts...)
 }
 
 // aConversationUnder is aConversation with a failure policy of the caller's
 // choosing.
-func aConversationUnder(t *testing.T, x *windowExtractor, policy mnemonic.WorkFailurePolicy, opts ...mnemonic.Option) (*Store, *mnemonic.Engine, mnemonic.WorkQueue, func(turn)) {
+func aConversationUnder(t *testing.T, x *windowExtractor, policy mnemonic.WorkFailurePolicy, opts ...mnemonic.Option) (*Store, *mnemonic.Engine, *mnemonic.Engine, func(turn)) {
 	t.Helper()
 	s := open(t)
-	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s, append([]mnemonic.Option{
 		extractsWith(x),
-		mnemonic.WithoutSweeps(),
 		mnemonic.WithWorkFailurePolicy(policy),
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }),
 	}, opts...)...)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
+	prepare(t)
 
 	said := time.Date(2025, 3, 10, 12, 0, 0, 0, time.UTC)
 	at := 0
-	return s, e, <-queue, func(one turn) {
+	return s, e, e, func(one turn) {
 		t.Helper()
 		at++
 		_, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{
@@ -191,7 +188,7 @@ func TestABatchRecordsAConflictForAFactOfTheChunksBeforeIt(t *testing.T) {
 	if got := count(t, s, "SELECT count(*) FROM extraction_conflict"); got != 1 {
 		t.Fatalf("%d conflicts, want 1", got)
 	}
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 	items, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{
@@ -281,7 +278,7 @@ func TestAMergeWaitsForTheBatchThatHoldsTheOtherHalf(t *testing.T) {
 	for _, one := range theTurns() {
 		ingest(one)
 	}
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 
@@ -296,14 +293,14 @@ func TestAMergeWaitsForTheBatchThatHoldsTheOtherHalf(t *testing.T) {
 	}
 	// Nothing orders the batches of a conversation, so the second turn is read
 	// while the first is still waiting.
-	if err := items[1].Run(t.Context()); err != nil {
+	if err := items[1].Run(t.Context(), scopesOf("tenant")); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if got := count(t, s, "SELECT count(*) FROM extraction_conflict"); got != 1 {
 		t.Fatalf("%d conflicts, want the one the second batch recorded", got)
 	}
 
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 	waiting, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{
@@ -319,10 +316,10 @@ func TestAMergeWaitsForTheBatchThatHoldsTheOtherHalf(t *testing.T) {
 
 	// The turn it was waiting for is read, and the conflict is ready to
 	// decide.
-	if err := items[0].Run(t.Context()); err != nil {
+	if err := items[0].Run(t.Context(), scopesOf("tenant")); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 	free, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{
@@ -335,7 +332,7 @@ func TestAMergeWaitsForTheBatchThatHoldsTheOtherHalf(t *testing.T) {
 		t.Fatalf("took %d pieces of merge work, want the one that is ready", len(free))
 	}
 	// It reads the facts of both turns, which is what it waited for.
-	if err := free[0].Run(t.Context()); err != nil {
+	if err := free[0].Run(t.Context(), scopesOf("tenant")); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if len(x.merged) != 1 || len(memoryTexts(x.merged[0].Input)) != 2 {
@@ -443,11 +440,11 @@ func TestMergingKeepsAFactThatNothingWouldReplace(t *testing.T) {
 }
 
 // runMerge takes the merge work that extraction queued and runs it.
-func runMerge(t *testing.T, e *mnemonic.Engine, q mnemonic.WorkQueue) {
+func runMerge(t *testing.T, e *mnemonic.Engine, q *mnemonic.Engine) {
 	t.Helper()
 	// The conflicts that a batch recorded become work when the planning next
 	// runs, which an engine does on a schedule and these tests do themselves.
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 	items, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{
@@ -459,7 +456,7 @@ func runMerge(t *testing.T, e *mnemonic.Engine, q mnemonic.WorkQueue) {
 	if len(items) != 1 {
 		t.Fatalf("took %d pieces of merge work, want 1", len(items))
 	}
-	if err := items[0].Run(t.Context()); err != nil {
+	if err := items[0].Run(t.Context(), scopesOf("tenant")); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 }
@@ -546,7 +543,7 @@ func TestClearScopeRemovesTheMergeJobsOfItsFacts(t *testing.T) {
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		ids, err := putFacts(ctx, tx, chunk, pass.Scope, []store.FactInput{
 			{Text: "Bob moved to Lisbon", Class: store.ClassWorld, Origin: store.OriginStated,
-				ObservedAt: time.Now(), Tags: []store.Tag{allTag}, Tokens: 4},
+				ObservedAt: time.Now(), Tags: []store.Tag{{Key: allTag.Key, Value: allTag.Value}}, Tokens: 4},
 		})
 		if err != nil {
 			return err
@@ -558,8 +555,8 @@ func TestClearScopeRemovesTheMergeJobsOfItsFacts(t *testing.T) {
 	// A conflict is ready once its chunk has been read for the scope of the
 	// fact.
 	read(t, s, chunk)
-	if err := s.WriteSystem(t.Context(), func(ctx context.Context, tx store.SystemWriteTx) error {
-		planned, err := tx.PlanMerges(ctx)
+	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
+		planned, err := tx.PlanMerges(ctx, storeScopesOf("tenant"))
 		if err == nil && planned != 1 {
 			t.Errorf("PlanMerges() wrote %d jobs, want the one of the conflict", planned)
 		}
@@ -702,7 +699,7 @@ func TestTheSearchByMeaningReadsTheClassOfTheFilter(t *testing.T) {
 func TestTheSearchByMeaningReadsTheClassOfAnObservation(t *testing.T) {
 	// An observation holds one class, and a consolidation pass over one class
 	// looks for the observations its facts belong to. An observation of the
-	// other class is no match for them, whatever its text is near.
+	// other class does not match them, whatever its text is near.
 	s := open(t)
 	_, pass := consolidated(t, s, "Melanie fed the horse a carrot")
 	format := store.EmbeddingFormat{Model: "test", Dimensions: 3}
@@ -744,7 +741,7 @@ func TestTheSearchByMeaningReadsTheClassOfAnObservation(t *testing.T) {
 		got, err = nearestRefs(ctx, tx, store.RecallFilter{
 			Types: []store.RecordType{store.RecordObservation},
 			Class: store.ClassWorld,
-			Tags:  []store.Tag{allTag},
+			Tags:  []store.TagMatch{store.MatchTag(allTag.Key, allTag.Value)},
 		}, store.Embedding{Format: format, Vector: vector}, 10)
 		return err
 	}); err != nil {
@@ -785,7 +782,7 @@ func batchOf(chunks int) mnemonic.Option {
 }
 
 // A model that will not read a boundary fails the work. The conflicts leave
-// the set, so the planner writes no second call over them, and the job holds
+// the set, so the planner does not write a second call over them, and the job holds
 // the boundary it read for an application that puts it back in the queue.
 func TestABoundaryTheModelRefusesFailsTheWorkAndTakesTheConflicts(t *testing.T) {
 	x := &windowExtractor{
@@ -821,8 +818,8 @@ func TestABoundaryTheModelRefusesFailsTheWorkAndTakesTheConflicts(t *testing.T) 
 		t.Errorf("%d merged facts, want none", got)
 	}
 
-	// The planner writes no second call over the same boundary.
-	if err := e.PlanExtraction(t.Context()); err != nil {
+	// The planner does not write a second call over the same boundary.
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanExtraction() = %v", err)
 	}
 	items, err := q.TakeWork(t.Context(), 10, mnemonic.WorkFilter{

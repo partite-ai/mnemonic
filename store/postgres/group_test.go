@@ -19,7 +19,7 @@ func groupedFacts(t *testing.T, s *Store) store.ScopeID {
 	var user store.ScopeID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
-		if user, err = tx.CreateScope(ctx, store.Scope{Key: "user", Name: "The user"}); err != nil {
+		if user = store.ScopeID(declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"}).ID); err != nil {
 			return err
 		}
 		_, err = putFacts(ctx, tx, chunk, user, []store.FactInput{
@@ -49,10 +49,10 @@ func groupFact(text string, class store.Class, user string) store.FactInput {
 func TestThePlanningQueuesAPassForEachGroupOfAScope(t *testing.T) {
 	s := open(t)
 	groupedFacts(t, s)
-	e := newEngine(t, s, consolidatesWith(&fakeModel{answer: createEach}), mnemonic.WithoutSweeps())
+	e := newEngine(t, s, consolidatesWith(&fakeModel{answer: createEach}))
 
 	for range 2 {
-		if err := e.PlanConsolidation(t.Context()); err != nil {
+		if err := e.PlanConsolidate(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 			t.Fatalf("PlanConsolidation() = %v", err)
 		}
 	}
@@ -83,7 +83,7 @@ func TestAConsolidationOfAScopeRunsEachGroupApart(t *testing.T) {
 		t.Errorf("%d calls read the facts of more than one group, want none", n)
 	}
 	if n := count(t, s, `SELECT count(*) FROM consolidation_runs
-		WHERE scope_id = $1 AND scope_tag_key = 'user'`, int64(user)); n != 3 {
+		WHERE scope_id = $1 AND scope_tag_key = 'user'`, string(user)); n != 3 {
 		t.Errorf("%d runs recorded, want one for each group", n)
 	}
 	if n := count(t, s, `SELECT count(DISTINCT class || ':' || scope_tag_value) FROM observations`); n != 3 {

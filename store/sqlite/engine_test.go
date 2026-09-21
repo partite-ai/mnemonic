@@ -70,29 +70,59 @@ func vectors(t *testing.T, s *Store, dimensions int, where string, args ...any) 
 	return n
 }
 
-// waitFor runs until the condition holds, or gives up.
-func waitFor(t *testing.T, what string, cond func() bool) {
+// waitFor runs an engine's work until the condition holds, or gives up.
+//
+// An engine runs no work of its own, so a test that waits for the result of
+// work runs that work here. It takes what is waiting, runs it, and looks again.
+func waitFor(t *testing.T, e *mnemonic.Engine, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
+		// The work runs before the condition is read. An ingest leaves its
+		// chunks waiting for nothing until a planning run packs them, so a
+		// condition over the queue is true before anything has been planned.
+		ran := runWork(t, e)
 		if cond() {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		if !ran {
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// runWork packs what is waiting for extraction, takes the work that is waiting
+// and runs it. It reports whether it ran any.
+//
+// The packing is here because an engine plans nothing of its own: a chunk that
+// an ingest left waiting becomes work when something calls for it.
+func runWork(t *testing.T, e *mnemonic.Engine) bool {
+	t.Helper()
+	if err := e.PlanExtract(t.Context(), "tenant", scopesOf("tenant")); err != nil {
+		t.Logf("PlanExtraction() = %v", err)
+	}
+	items, err := e.TakeWork(t.Context(), 8, mnemonic.WorkFilter{})
+	if err != nil {
+		return false
+	}
+	for _, item := range items {
+		if err := item.Run(t.Context(), scopesOf("tenant")); err != nil {
+			t.Logf("work of kind %s failed: %v", item.Type, err)
+		}
+	}
+	return len(items) > 0
 }
 
 func TestAnEngineEmbedsWhatItIngests(t *testing.T) {
 	s := open(t)
 	em := &fakeEmbedder{}
-	e, err := mnemonic.New(s, mnemonic.WithEmbedder(em), mnemonic.WithWorkers(2),
-		mnemonic.WithWorkFailurePolicy(quiet))
+	e, err := mnemonic.New(s, mnemonic.WithEmbedder(em), mnemonic.WithWorkFailurePolicy(quiet))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
-	prepare(t, e)
+	prepare(t)
 
 	const text = "Bob moved to San Francisco in March."
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
@@ -100,10 +130,10 @@ func TestAnEngineEmbedsWhatItIngests(t *testing.T) {
 		t.Fatalf("Ingest() = %v", err)
 	}
 
-	waitFor(t, "the embedding to be written", func() bool {
+	waitFor(t, e, "the embedding to be written", func() bool {
 		return vectors(t, s, 3, "") == 1
 	})
-	waitFor(t, "the embedding work to leave the queue", func() bool {
+	waitFor(t, e, "the embedding work to leave the queue", func() bool {
 		return count(t, s, `SELECT count(*) FROM jobs WHERE type = 'embed'`) == 0
 	})
 
@@ -125,13 +155,13 @@ func TestAnEngineEmbedsEveryChunkOfALongDocument(t *testing.T) {
 	s := open(t)
 	em := &fakeEmbedder{}
 	e, err := mnemonic.New(s,
-		mnemonic.WithEmbedder(em), mnemonic.WithWorkers(4), mnemonic.WithChunkBudget(40),
+		mnemonic.WithEmbedder(em), mnemonic.WithChunkBudget(40),
 		mnemonic.WithWorkFailurePolicy(quiet))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
-	prepare(t, e)
+	prepare(t)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader(strings.Repeat("word ", 100))); err != nil {
@@ -141,7 +171,7 @@ func TestAnEngineEmbedsEveryChunkOfALongDocument(t *testing.T) {
 	if chunks < 5 {
 		t.Fatalf("chunks = %d, want several", chunks)
 	}
-	waitFor(t, "every chunk to be embedded", func() bool {
+	waitFor(t, e, "every chunk to be embedded", func() bool {
 		return vectors(t, s, 3, "") == chunks
 	})
 }
@@ -155,13 +185,13 @@ func TestTheVectorComesBackAsItWasWritten(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
-	prepare(t, e)
+	prepare(t)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("hello")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	waitFor(t, "the embedding to be written", func() bool {
+	waitFor(t, e, "the embedding to be written", func() bool {
 		return vectors(t, s, 3, "") == 1
 	})
 
@@ -373,7 +403,7 @@ func TestASearchReadsOneConversationAtATime(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
-	prepare(t, e)
+	prepare(t)
 
 	// Two chunks of two conversations, embedded alike.
 	for _, c := range []mnemonic.ConversationID{"conv-1", "conv-2"} {
@@ -382,7 +412,7 @@ func TestASearchReadsOneConversationAtATime(t *testing.T) {
 			t.Fatalf("Ingest() = %v", err)
 		}
 	}
-	waitFor(t, "both vectors to be written", func() bool {
+	waitFor(t, e, "both vectors to be written", func() bool {
 		return vectors(t, s, 3, "") == 2
 	})
 
@@ -472,13 +502,13 @@ func TestAChunkCarriesNoScope(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
-	prepare(t, e)
+	prepare(t)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("hello")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	waitFor(t, "the vector to be written", func() bool {
+	waitFor(t, e, "the vector to be written", func() bool {
 		return vectors(t, s, 3, "") == 1
 	})
 	if got := vectors(t, s, 3, "scope_value = ''"); got != 1 {
@@ -543,7 +573,7 @@ func TestAChunkTakesItsConversationAsItsScope(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
-	prepare(t, e)
+	prepare(t)
 
 	// The working memory read scores the chunks of one conversation against
 	// each other, so that is the set a chunk search is held to.
@@ -553,7 +583,7 @@ func TestAChunkTakesItsConversationAsItsScope(t *testing.T) {
 	}, strings.NewReader("hello")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	waitFor(t, "the vector to be written", func() bool {
+	waitFor(t, e, "the vector to be written", func() bool {
 		return vectors(t, s, 3, "") == 1
 	})
 	if got := vectors(t, s, 3, "scope_value = 'conv-9'"); got != 1 {
@@ -570,13 +600,13 @@ func TestAChunkOfNoConversationTakesNoScope(t *testing.T) {
 		t.Fatalf("New() = %v", err)
 	}
 	defer e.Close(false)
-	prepare(t, e)
+	prepare(t)
 
 	if _, err := e.Ingest(t.Context(), "tenant", mnemonic.DocumentInput{},
 		strings.NewReader("hello")); err != nil {
 		t.Fatalf("Ingest() = %v", err)
 	}
-	waitFor(t, "the vector to be written", func() bool {
+	waitFor(t, e, "the vector to be written", func() bool {
 		return vectors(t, s, 3, "") == 1
 	})
 	if got := vectors(t, s, 3, "scope_value = ''"); got != 1 {

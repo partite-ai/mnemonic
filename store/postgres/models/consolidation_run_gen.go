@@ -8,7 +8,7 @@ import (
 
 type ConsolidationRunCreateParams struct {
 	PartitionID   int64
-	ScopeID       optional.Optional[int64]
+	ScopeID       optional.Optional[string]
 	ScopeTagKey   string
 	ScopeTagValue string
 	Class         string
@@ -48,7 +48,7 @@ type ConsolidationRunCreateParams struct {
 
 type ConsolidationRunUpdateParams struct {
 	PartitionID   optional.Optional[int64]
-	ScopeID       optional.Optional[int64]
+	ScopeID       optional.Optional[string]
 	ScopeTagKey   optional.Optional[string]
 	ScopeTagValue optional.Optional[string]
 	Class         optional.Optional[string]

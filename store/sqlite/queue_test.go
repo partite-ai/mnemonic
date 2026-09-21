@@ -3,8 +3,7 @@ package sqlite
 import (
 	"context"
 	"errors"
-	"slices"
-	"strings"
+	"strconv"
 	"testing"
 
 	"github.com/partite-ai/optional"
@@ -17,12 +16,12 @@ import (
 // reads them.
 func abandoned(t *testing.T, s *Store, kinds ...store.JobType) *mnemonic.Engine {
 	t.Helper()
-	e := newEngine(t, s, mnemonic.WithoutSweeps())
+	e := newEngine(t, s)
 	specs := make([]store.JobSpec, len(kinds))
 	for i, kind := range kinds {
 		specs[i] = store.JobSpec{
 			Type:    kind,
-			Subject: store.RecordRef{Type: store.RecordChunk, ID: int64(i + 1)},
+			Subject: store.JobSubject{Type: store.RecordChunk, ID: strconv.Itoa(i + 1)},
 		}
 	}
 	enqueue(t, s, specs...)
@@ -66,7 +65,7 @@ func TestFailedWorkReadsWhatWasGivenUpOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FailedWork() = %v", err)
 	}
-	if len(held.Records) != 1 || held.Records[0].Type != mnemonic.WorkTypeEmbed {
+	if len(scopesOf("tenant")) != 1 || held.Records[0].Type != mnemonic.WorkTypeEmbed {
 		t.Errorf("a list of embedding work returned %v", held.Records)
 	}
 	if n, err := e.CountFailedWork(t.Context(), mnemonic.FailedWorkSearch{
@@ -150,30 +149,26 @@ func TestAnAbandonedConsolidationPassIsNotKept(t *testing.T) {
 	c := &fakeModel{answer: func(*ask) (any, error) {
 		return nil, errors.New("the service is down")
 	}}
-	queue := make(chan mnemonic.WorkQueue, 1)
 	e, err := mnemonic.New(s,
 		consolidatesWith(c),
-		mnemonic.WithoutSweeps(),
-		mnemonic.WithWorkDispatcher(func(_ context.Context, q mnemonic.WorkQueue) { queue <- q }),
 		mnemonic.WithWorkFailurePolicy(func(context.Context, mnemonic.WorkFailure) mnemonic.WorkAction {
 			return mnemonic.AbandonWork()
-		}),
-	)
+		}))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
 	t.Cleanup(func() { e.Close(false) })
-	prepare(t, e)
-	if err := e.WriteFact(t.Context(), "tenant", mnemonic.WrittenFact{
+	prepare(t)
+	if err := e.WriteFact(t.Context(), "tenant", scopesOf("tenant"), mnemonic.WrittenFact{
 		Text: "Bob moved to Lisbon", Class: mnemonic.ClassWorld,
 	}); err != nil {
 		t.Fatalf("WriteFact() = %v", err)
 	}
-	if err := e.PlanConsolidation(t.Context()); err != nil {
+	if err := e.PlanConsolidate(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanConsolidation() = %v", err)
 	}
 
-	items, err := (<-queue).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
+	items, err := (e).TakeWork(t.Context(), 10, mnemonic.WorkFilter{
 		Types: []mnemonic.WorkType{mnemonic.WorkTypeConsolidate},
 	})
 	if err != nil {
@@ -182,7 +177,7 @@ func TestAnAbandonedConsolidationPassIsNotKept(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("took %d consolidation passes, want 1", len(items))
 	}
-	if err := items[0].Run(t.Context()); err != nil {
+	if err := items[0].Run(t.Context(), scopesOf("tenant")); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 	if n := count(t, s, `SELECT count(*) FROM jobs`); n != 0 {
@@ -192,7 +187,7 @@ func TestAnAbandonedConsolidationPassIsNotKept(t *testing.T) {
 		t.Errorf("CountFailedWork() = %d, %v, want no pass in the failed list", n, err)
 	}
 
-	if err := e.PlanConsolidation(t.Context()); err != nil {
+	if err := e.PlanConsolidate(t.Context(), "tenant", scopesOf("tenant")); err != nil {
 		t.Fatalf("PlanConsolidation() = %v", err)
 	}
 	if n := count(t, s, `SELECT count(*) FROM jobs WHERE type = ?`, string(store.JobConsolidate)); n != 1 {
@@ -205,8 +200,7 @@ func TestRequeueAndDiscardOfNothingDoNothing(t *testing.T) {
 	e := abandoned(t, s, store.JobEmbed)
 	if err := errors.Join(
 		e.RequeueWork(t.Context(), nil),
-		e.DiscardWork(t.Context(), nil),
-	); err != nil {
+		e.DiscardWork(t.Context(), nil)); err != nil {
 		t.Errorf("a call that names no work returned %v", err)
 	}
 	if n, err := e.CountFailedWork(t.Context(), mnemonic.FailedWorkSearch{}); err != nil || n != 1 {
@@ -221,60 +215,13 @@ func pagedFailed(cursor string) mnemonic.FailedWorkSearch {
 	return s
 }
 
-func TestPartitionsListsWhatTheStoreHoldsAndRemovesOne(t *testing.T) {
-	s := open(t)
-	// The store holds the partitions this test writes and no other.
-	e := newBareEngine(t, s, mnemonic.WithoutSweeps())
-	for _, p := range []mnemonic.Partition{"alice", "bob", "carol"} {
-		prepareIn(t, e, p)
-		if _, err := e.Ingest(t.Context(), p, mnemonic.DocumentInput{
-			Tags: []mnemonic.Tag{{Key: "user", Value: string(p)}},
-		}, strings.NewReader("a turn of "+string(p))); err != nil {
-			t.Fatalf("Ingest() = %v", err)
-		}
-	}
-
-	got, err := e.Partitions(t.Context(), mnemonic.PartitionSearch{})
-	if err != nil {
-		t.Fatalf("Partitions() = %v", err)
-	}
-	want := []mnemonic.Partition{"alice", "bob", "carol"}
-	if !slices.Equal(got.Records, want) {
-		t.Errorf("Partitions() = %v, want %v", got.Records, want)
-	}
-	if n, err := e.CountPartitions(t.Context()); err != nil || n != 3 {
-		t.Errorf("CountPartitions() = %d, %v, want 3", n, err)
-	}
-
-	// One page at a time, and the cursor names where the next page starts.
-	first, err := e.Partitions(t.Context(), mnemonic.PartitionSearch{Limit: 2})
-	if err != nil {
-		t.Fatalf("Partitions() = %v", err)
-	}
-	if len(first.Records) != 2 || first.Last {
-		t.Fatalf("the first page holds %v", first.Records)
-	}
-	next, err := e.Partitions(t.Context(), mnemonic.PartitionSearch{Limit: 2, Cursor: first.Cursor})
-	if err != nil {
-		t.Fatalf("Partitions() = %v", err)
-	}
-	if len(next.Records) != 1 || next.Records[0] != "carol" || !next.Last {
-		t.Errorf("the second page holds %v, want the last partition", next.Records)
-	}
-}
-
 func TestRemovingAPartitionTakesEverythingItHolds(t *testing.T) {
 	s := open(t)
 	e := engineWith(t, s, namedEmbedder{"old", 3}, nil)
 	for _, p := range []mnemonic.Partition{"alice", "bob"} {
 		ingested(t, s, e, "a turn of "+string(p), p)
 	}
-	if err := s.Write(t.Context(), "alice", func(ctx context.Context, tx store.WriteTx) error {
-		_, err := tx.CreateScope(ctx, store.Scope{Key: "user", Name: "The user"})
-		return err
-	}); err != nil {
-		t.Fatalf("CreateScope() = %v", err)
-	}
+	declareScope(t, "alice", mnemonic.Scope{Key: "user", Match: "user"})
 	before := count(t, s, `SELECT count(*) FROM chunks`)
 	if before != 2 {
 		t.Fatalf("%d chunks, want one for each partition", before)
@@ -285,7 +232,6 @@ func TestRemovingAPartitionTakesEverythingItHolds(t *testing.T) {
 	}
 	for _, q := range []string{
 		`SELECT count(*) FROM documents d JOIN partitions p ON p.id = d.partition_id WHERE p.key = 'alice'`,
-		`SELECT count(*) FROM scopes s JOIN partitions p ON p.id = s.partition_id WHERE p.key = 'alice'`,
 		`SELECT count(*) FROM partitions WHERE key = 'alice'`,
 	} {
 		if n := count(t, s, q); n != 0 {
@@ -322,7 +268,7 @@ func TestRemovingAPartitionTakesTheWorkItGaveUpOn(t *testing.T) {
 	if err := e.DeletePartition(t.Context(), "tenant"); err != nil {
 		t.Fatalf("DeletePartition() = %v", err)
 	}
-	// The failed table holds no key of its own, so the removal takes its rows.
+	// The failed table has no key of its own, so the removal takes its rows.
 	if n := count(t, s, `SELECT count(*) FROM failed_jobs`); n != 0 {
 		t.Errorf("%d rows of failed work, want none", n)
 	}
@@ -351,7 +297,7 @@ func TestRemovingAPartitionTakesTheStatesItArchived(t *testing.T) {
 	if err := e.DeletePartition(ctx, "alice"); err != nil {
 		t.Fatalf("DeletePartition() = %v", err)
 	}
-	// The archive holds no key of its own, so the removal takes its rows.
+	// The archive has no key of its own, so the removal takes its rows.
 	if n := count(t, s, `SELECT count(*) FROM observation_archive`); n != 1 {
 		t.Errorf("%d archived states, want the one of the partition that stays", n)
 	}

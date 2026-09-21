@@ -8,7 +8,7 @@ import (
 
 type FactCreateParams struct {
 	PartitionID    int64
-	ScopeID        optional.Optional[int64]
+	ScopeID        optional.Optional[string]
 	ChunkID        optional.Optional[int64]
 	Text           string
 	Class          string
@@ -28,7 +28,7 @@ type FactCreateParams struct {
 
 type FactUpdateParams struct {
 	PartitionID    optional.Optional[int64]
-	ScopeID        optional.Optional[int64]
+	ScopeID        optional.Optional[string]
 	ChunkID        optional.Optional[int64]
 	Text           optional.Optional[string]
 	Class          optional.Optional[string]

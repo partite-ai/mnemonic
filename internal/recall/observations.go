@@ -20,15 +20,15 @@ import (
 // observation opens under one fact and a call that could not read it would open
 // a second observation for the same topic.
 //
-// An observation holds one class, so a match in the other class is no match.
+// An observation has one class, so a match in the other class does not count.
 func ObservationSearch(words string, vector store.Embedding, tag store.Tag, class store.Class) Query {
 	return Query{
 		Words:  words,
 		Vector: vector,
 		Filter: store.RecallFilter{
-			Types:     []store.RecordType{store.RecordObservation},
-			ScopeTags: []store.Tag{tag},
-			Class:     class,
+			Types: []store.RecordType{store.RecordObservation},
+			Tags:  []store.TagMatch{store.MatchTag(tag.Key, tag.Value)},
+			Class: class,
 		},
 		Interleave: true,
 	}

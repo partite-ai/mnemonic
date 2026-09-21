@@ -190,16 +190,13 @@ func entityList(joined string) ([]store.EntityID, error) {
 }
 
 // embeddingFilter returns the filter of the search of one kind of record. A
-// fact and an observation narrow to the scope tags the recall names, and every
-// scope where it names none.
-//
 // A chunk has no scope, and a search of chunks reads the conversation it names
 // instead, which its rows hold as their scope value.
 func embeddingFilter(f store.RecallFilter, kind store.RecordType) models.EmbeddingFilter {
 	out := models.EmbeddingFilter{
 		Table: "e", Kind: kind, MinFacts: f.MinFacts,
 		TimeWindow: timeWindow(f.TimeWindow),
-		Tags:       modelTags(f.Tags),
+		Tags:       modelMatches(f.Tags),
 	}
 	if kind == store.RecordChunk {
 		if f.Conversation != "" {
@@ -208,13 +205,6 @@ func embeddingFilter(f store.RecallFilter, kind store.RecordType) models.Embeddi
 		return out
 	}
 	out.Class = string(f.Class)
-	seen := make(map[store.Tag]bool, len(f.ScopeTags))
-	for _, t := range f.ScopeTags {
-		if !seen[t] {
-			seen[t] = true
-			out.Scopes = append(out.Scopes, models.Tag{Key: t.Key, Value: t.Value})
-		}
-	}
 	return out
 }
 

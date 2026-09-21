@@ -27,50 +27,31 @@ var (
 	// second ingest under one key has no meaning.
 	ErrDuplicateExternalID = errors.New("mnemonic: external id already in use")
 
-	// ErrPartitionExists reports a create of a partition that the store already
-	// holds. Nothing is written.
-	ErrPartitionExists = errors.New("mnemonic: partition already exists")
-
-	// ErrDuplicateScopeKey reports a scope whose tag another scope of the
-	// partition already applies. Two scopes that applied one tag would leave
-	// the scope of a record ambiguous. A sliced scope claims its key with no
-	// value, so a partition holds one sliced scope for each key, and two
-	// unsliced scopes share a key when their values differ.
-	ErrDuplicateScopeKey = errors.New("mnemonic: scope key already in use")
-
 	// ErrInvalidContent reports content that does not hold the [Format] the
 	// application declared.
 	ErrInvalidContent = errors.New("mnemonic: content does not hold the declared format")
 
 	// ErrClosed reports that the engine is closing, and takes no more work. A
-	// dispatcher that meets it returns.
+	// loop that reaches it returns.
 	ErrClosed = errors.New("mnemonic: engine closed")
 
-	// ErrJobClaimed reports a consolidation that cannot start now, because a
-	// claimant has already claimed the consolidation job of one of its groups.
-	// Nothing is queued. The caller runs the consolidation again later.
+	// ErrJobClaimed reports work that the queue allows only one of, already
+	// claimed by someone else. Nothing is written. [Engine.RequeueWork]
+	// returns it when failed work cannot go back because its place is taken.
 	ErrJobClaimed = errors.New("mnemonic: job already claimed")
-
-	// ErrScopeDisabled reports a backfill, a reprocess or a consolidation of a
-	// scope that is not enabled. Extraction and consolidation read no such
-	// scope, so the call would queue work that nothing runs.
-	ErrScopeDisabled = errors.New("mnemonic: scope is not enabled")
 )
 
 // An Engine is what an application calls. Its methods are safe to call from
 // several goroutines at once.
 //
-// An engine runs the work that ingest produces: it takes work from its store,
-// runs a number of pieces at a time, and keeps doing so until it closes.
-// [WithWorkers] sets that number, [WithWorkDispatcher] replaces the whole
-// mechanism, and [WithoutWork] turns it off, which suits a process that only
-// ingests and recalls.
+// An engine runs no work of its own. [Engine.PlanExtract] and
+// [Engine.PlanConsolidate] queue the work that distills what an ingest took,
+// and [Engine.TakeWork] hands it out: the application takes a piece, runs it,
+// and asks again, at whatever rate it chooses. A process that only ingests and
+// recalls never asks.
 type Engine struct {
 	store   store.Store
 	budgets chunk.Budgets
-
-	dispatch WorkDispatcher
-	workers  int
 
 	// embedders states the embedders of each partition: the active one, which
 	// a query embeds with, and a pending one in the format an application is
@@ -95,17 +76,11 @@ type Engine struct {
 	// [WithExtractionBatch] sets it.
 	extractBatch ExtractionBatch
 
-	// extractSweep and consolidateSweep say how often this engine plans its
-	// work. A schedule of no interval turns that planning off, and the
-	// application calls the operation itself.
-	extractSweep     Schedule
-	consolidateSweep Schedule
-
 	// models chooses the model that each piece of work runs on, from the
 	// partition, the kind of work, and the model id the scope of that work
 	// holds. [WithModelProvider] sets it. It is nil until an option sets one,
-	// and an engine without one leaves its extraction work in the queue and
-	// fails [Engine.Consolidate] with [ErrNoConsolidator].
+	// and an engine without one leaves its extraction work and its
+	// consolidation work in the queue.
 	models model.Provider
 
 	// batchFacts is how many facts one consolidation call reads, and
@@ -138,16 +113,10 @@ type Engine struct {
 	window ExtractionChunkWindow
 
 	// similar is how near a record must be to a query, in cosine similarity,
-	// to enter the scoring of a recall. setSimilar tells a threshold of zero
-	// that an application chose from one it did not.
+	// to enter the scoring of a recall. setSimilar distinguishes a threshold of
+	// zero the application chose from one it never set.
 	similar    float64
 	setSimilar bool
-
-	// setExtractSweep and setConsolidateSweep tell a schedule that an
-	// application turned off from one it never set. Each defaults on its own,
-	// so setting one leaves the other at its default.
-	setExtractSweep     bool
-	setConsolidateSweep bool
 
 	// recall searches the records of a partition, extraction reads chunks into
 	// facts, and consolidation folds facts into observations. All three are
@@ -156,13 +125,14 @@ type Engine struct {
 	extraction    *extract.Engine
 	consolidation *consolidate.Engine
 
-	// queue is the work queue of the engine, and work is the context its
-	// dispatcher runs under. cancel ends that context, and done closes when the
-	// dispatcher has returned.
-	queue  *workQueue
-	work   context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
+	// queue holds the claim of the engine and the work it has handed out.
+	queue *workQueue
+
+	// batching is the context the embedding batchers send under, so work that
+	// is cancelled does not fail the other texts in its batch. stopBatching
+	// ends it, and a close is what calls that.
+	batching     context.Context
+	stopBatching context.CancelFunc
 
 	// aborting ends the work in flight when a close does not wait for it, and
 	// abort ends it.
@@ -170,20 +140,19 @@ type Engine struct {
 	abort    context.CancelFunc
 }
 
-// New returns an Engine over a store, and starts it working.
+// New returns an Engine over a store.
 //
 // The store is the one thing an application must supply, and New fails when it
 // is nil. The options each have a default that works.
 //
-// New makes no call to the store. The engine runs until [Engine.Close], so an
-// application closes the engine it opened. The background work runs under a
-// context of the engine's own, and a [WorkDispatcher] adds to that context the
-// values that the work it runs needs.
+// New calls the store not at all, and an engine starts nothing: work runs on
+// the goroutine that calls [WorkItem.Run]. Close the engine you opened, which
+// releases its claims.
 func New(s store.Store, opts ...Option) (*Engine, error) {
 	if isNil(s) {
 		return nil, errors.New("mnemonic: no store, want one")
 	}
-	e := &Engine{store: s, workers: DefaultWorkers, candidates: DefaultCandidates}
+	e := &Engine{store: s, candidates: DefaultCandidates}
 	for _, opt := range opts {
 		if err := opt(e); err != nil {
 			return nil, err
@@ -191,9 +160,6 @@ func New(s store.Store, opts ...Option) (*Engine, error) {
 	}
 	if e.policy == nil {
 		e.policy = defaultWorkFailurePolicy
-	}
-	if e.dispatch == nil {
-		e.dispatch = dispatcher(e.workers)
 	}
 	if e.batchSize == 0 {
 		e.batchSize = DefaultEmbedBatch
@@ -236,25 +202,14 @@ func New(s store.Store, opts ...Option) (*Engine, error) {
 	if e.extractBatch.Tokens == 0 {
 		e.extractBatch.Tokens = DefaultExtractionBatchTokens
 	}
-	if !e.setExtractSweep {
-		e.extractSweep = Schedule{Every: DefaultExtractionSweep}
-	}
-	if !e.setConsolidateSweep {
-		e.consolidateSweep = Schedule{Every: DefaultConsolidationSweep}
-	}
 	if !e.setSimilar {
 		e.similar = DefaultMinSimilarity
 	}
 
 	// The queue opens a claimant when it is first asked for work, so an engine
-	// that takes none opens none. This matters for a store that allows one
-	// claimant at a time: a process that only ingests would otherwise take the
-	// queue from the process that runs the work.
-	q := &workQueue{engine: e}
-
-	// The work of the engine ends when the engine closes, and at no other time.
-	work, cancel := context.WithCancel(context.Background())
-	e.queue, e.work, e.cancel, e.done = q, work, cancel, make(chan struct{})
+	// that never takes work never opens one.
+	e.queue = &workQueue{engine: e}
+	e.batching, e.stopBatching = context.WithCancel(context.Background())
 	e.aborting, e.abort = context.WithCancel(context.Background())
 
 	// The engines that do the work read what the options settled, so they are
@@ -280,10 +235,6 @@ func New(s store.Store, opts ...Option) (*Engine, error) {
 		CreationFacts: e.creationFacts,
 		SplitBudget:   e.splitBudget,
 	})
-	go func() {
-		defer close(e.done)
-		e.dispatch(work, q)
-	}()
 	return e, nil
 }
 
@@ -302,29 +253,23 @@ func isNil(s store.Store) bool {
 	return false
 }
 
-// Close stops the work of the engine and releases its claims on the queue. It
-// does not close the store, and it can be called more than one time.
+// Close releases the engine's claims on the queue. It does not close the store,
+// and it is safe to call more than once.
 //
-// Both kinds of close take no new work: [WorkQueue.TakeWork] returns
-// [ErrClosed] from the moment a close starts.
+// Neither kind of close accepts new work: [Engine.TakeWork] returns [ErrClosed]
+// from the moment a close starts.
 //
-// A graceful close waits for every piece of work that a dispatcher took to run
-// to its end, or to be released. It then releases the claims of the engine and
-// ends the context of the dispatcher.
+// A graceful close waits for every piece of work the engine handed out to run
+// to its end, or to be released, and then releases the claims.
 //
 // A close that is not graceful ends the work in flight. It ends the context of
-// each piece of work and releases the claims of the engine before it ends the
-// context of the dispatcher, so the release is written while that context
-// still holds. The work goes back to the queue as it was: no attempt counts
-// against it, and the failure policy is not called for it. Work that is still
-// running when its claims go commits nothing, because every write of claimed
-// work holds only while the claim does.
+// each piece of work and then releases the claims. The work goes back to the
+// queue as it was: no attempt counts against it, and the failure policy is not
+// called for it.
 //
-// Either kind returns when the dispatcher has returned. It returns the error of
-// the release, and the claims that a release could not write are freed when
-// the store finds this engine gone.
+// It returns the error of the release.
 func (e *Engine) Close(graceful bool) error {
-	if e.cancel == nil {
+	if e.queue == nil {
 		return nil
 	}
 	e.queue.shut()
@@ -333,9 +278,8 @@ func (e *Engine) Close(graceful bool) error {
 	} else {
 		e.abort()
 	}
-	err := e.queue.close(e.work)
-	e.cancel()
-	<-e.done
+	err := e.queue.close(context.Background())
+	e.stopBatching()
 	return err
 }
 
@@ -345,38 +289,6 @@ func (e *Engine) aborted() bool { return e.aborting.Err() != nil }
 // An Option changes how an Engine behaves. [New] fails on an option that
 // conflicts with another or that holds a value an engine cannot use.
 type Option func(*Engine) error
-
-// WithWorkers sets how many pieces of work an engine runs at one time. It
-// defaults to [DefaultWorkers].
-func WithWorkers(n int) Option {
-	return func(e *Engine) error {
-		if n < 1 {
-			return fmt.Errorf("mnemonic: %d workers, want one at least", n)
-		}
-		e.workers = n
-		return nil
-	}
-}
-
-// WithWorkDispatcher replaces the dispatcher that an engine supplies. The
-// dispatcher takes work from the queue and runs it, and it returns when its
-// context ends.
-//
-// This is how an application decides where its background work runs. A node
-// that runs the work of one partition alone, or one kind of work alone, passes
-// a dispatcher that asks for that.
-func WithWorkDispatcher(d WorkDispatcher) Option {
-	return func(e *Engine) error {
-		if d == nil {
-			return errors.New("mnemonic: the work dispatcher is nil")
-		}
-		if e.dispatch != nil {
-			return errors.New("mnemonic: the work dispatcher is set more than one time")
-		}
-		e.dispatch = d
-		return nil
-	}
-}
 
 // WithEmbedder gives an engine a model to embed text with. It is the active
 // embedder: a recall embeds its query with this one, and a search over meaning
@@ -436,7 +348,7 @@ func WithPendingEmbedder(em embedding.Embedder) Option {
 // partition. An engine takes one of the two.
 //
 // The engine reads the set of a partition one time and holds it, with a batcher
-// for each embedder in it. A partition whose set holds no embedder takes no
+// for each embedder in it. A partition whose set has no embedder gets no
 // vector, in the way that an engine without an embedder writes none.
 func WithEmbeddingProvider(p embedding.Provider) Option {
 	return func(e *Engine) error {
@@ -458,7 +370,8 @@ func WithEmbeddingProvider(p embedding.Provider) Option {
 // Embedding work reads one record, such as a chunk that ingest wrote, and the
 // texts of that work go through a batch. This is a ceiling and not a target: a
 // batch holds the texts that were waiting when a request went out, so how many
-// that is depends on the load and on [WithWorkers]. A batch waits for further
+// that is depends on the load and on how much work runs at a time. A batch
+// waits for further
 // texts only while a request is already in flight, and then only for a
 // fraction of the time that request is taking, so batching an embedder that
 // answers at once costs nothing.
@@ -490,8 +403,9 @@ func WithEmbedBatch(n int) Option {
 // An application that runs one model for every call supplies
 // [model.SingleModel].
 //
-// An engine with no provider does no model work: extraction stays in the queue,
-// and [Engine.Consolidate] fails with [ErrNoConsolidator].
+// An engine with no provider does no model work. Extraction and consolidation
+// stay in the queue for a process that holds a provider, and a consolidation
+// pass this engine takes is put back with [ErrNoConsolidator] for the reason.
 func WithModelProvider(p model.Provider) Option {
 	return func(e *Engine) error {
 		if p == nil {
@@ -613,9 +527,9 @@ func WithConsolidationBudget(tokens int) Option {
 // turn names the agent: "I asked Ada to book the flight" is a claim about Ada,
 // and only this name says whether Ada is the agent.
 //
-// It is optional. An engine without one still tells a turn the agent produced
-// from a turn somebody else produced, because a document carries the role of
-// its speaker.
+// It is optional. Without it an engine can still tell whether the agent or
+// somebody else produced a turn, because a document records the role of its
+// speaker.
 func WithAgentName(name string) Option {
 	return func(e *Engine) error {
 		if e.agent != "" {
@@ -683,67 +597,6 @@ func WithExtractionBatch(b ExtractionBatch) Option {
 		}
 		e.extractBatch = b
 		return nil
-	}
-}
-
-// WithExtractionSweep sets how often an engine packs the chunks that wait for
-// extraction into batches, and plans the merges that are ready. It defaults to
-// every [DefaultExtractionSweep].
-//
-// The times are fixed points of the clock. One process runs each tick, and a
-// tick that arrives while a run is in flight is dropped.
-//
-// A schedule of no interval turns the planning off: the engine declares no
-// schedule and runs none, and the application calls [Engine.PlanExtraction]
-// itself. That is how an application that wants its facts the moment an ingest
-// returns drives the work rather than waiting for a tick.
-func WithExtractionSweep(s Schedule) Option {
-	return func(e *Engine) error {
-		if e.setExtractSweep {
-			return errors.New("mnemonic: the extraction sweep is set more than one time")
-		}
-		if s.Every < 0 {
-			return fmt.Errorf("mnemonic: a schedule of %s, want none or a length", s.Every)
-		}
-		e.extractSweep, e.setExtractSweep = s, true
-		return nil
-	}
-}
-
-// WithConsolidationSweep sets how often an engine queues a consolidation pass
-// for the scopes that hold facts no pass has read. It defaults to every
-// [DefaultConsolidationSweep].
-//
-// A schedule of no interval turns it off, and the application calls
-// [Engine.PlanConsolidation] or [Engine.Consolidate] itself.
-func WithConsolidationSweep(s Schedule) Option {
-	return func(e *Engine) error {
-		if e.setConsolidateSweep {
-			return errors.New("mnemonic: the consolidation sweep is set more than one time")
-		}
-		if s.Every < 0 {
-			return fmt.Errorf("mnemonic: a schedule of %s, want none or a length", s.Every)
-		}
-		e.consolidateSweep, e.setConsolidateSweep = s, true
-		return nil
-	}
-}
-
-// WithoutSweeps turns off the periodic work of an engine.
-//
-// The engine then plans nothing of its own: an application that takes this
-// calls [Engine.PlanExtraction] and [Engine.PlanConsolidation], or
-// [Engine.Consolidate] for one partition, when it wants that work done. The
-// work they plan still runs on the pool.
-//
-// It sets both schedules, as [WithExtractionSweep] and [WithConsolidationSweep]
-// of no interval do, so New fails when it is given with either of them.
-func WithoutSweeps() Option {
-	return func(e *Engine) error {
-		if err := WithExtractionSweep(Schedule{})(e); err != nil {
-			return err
-		}
-		return WithConsolidationSweep(Schedule{})(e)
 	}
 }
 
@@ -841,15 +694,6 @@ func WithWorkFailurePolicy(p WorkFailurePolicy) Option {
 	}
 }
 
-// WithoutWork stops an engine from taking any work. It still ingests and
-// recalls, and another process runs what that produces.
-//
-// Such an engine opens no claim on the queue, so it leaves the work to
-// whatever process does take it.
-func WithoutWork() Option {
-	return WithWorkDispatcher(func(context.Context, WorkQueue) {})
-}
-
 // WithChunkBudget sets the number of characters that a chunk stays under. It
 // defaults to 3000.
 //
@@ -891,18 +735,12 @@ func translate(err error) error {
 		return nil
 	case errors.Is(err, store.ErrDuplicateExternalID):
 		return ErrDuplicateExternalID
-	case errors.Is(err, store.ErrDuplicateScopeKey):
-		return ErrDuplicateScopeKey
-	case errors.Is(err, store.ErrPartitionExists):
-		return ErrPartitionExists
 	case errors.Is(err, store.ErrNotFound):
 		return ErrNotFound
 	case errors.Is(err, chunk.ErrInvalidJSON):
 		return ErrInvalidContent
 	case errors.Is(err, store.ErrJobClaimed):
 		return ErrJobClaimed
-	case errors.Is(err, store.ErrScopeDisabled):
-		return ErrScopeDisabled
 	default:
 		return err
 	}

@@ -582,7 +582,7 @@ func (q *generatedJobQueries) InsertJob(ctx context.Context, params *JobCreatePa
 
 }
 
-func (q *generatedJobQueries) InsertUniqueJob(ctx context.Context, partitionID int64, type_ string, subjectType string, subjectID int64, payload []byte, runAfter time.Time, createdAt time.Time, uniqueKey string) (*Job, error) {
+func (q *generatedJobQueries) InsertUniqueJob(ctx context.Context, partitionID int64, type_ string, subjectType string, subjectID string, payload []byte, runAfter time.Time, createdAt time.Time, uniqueKey string) (*Job, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -735,6 +735,128 @@ func (q *generatedJobQueries) InsertUniqueJob(ctx context.Context, partitionID i
 
 }
 
+func (q *generatedJobQueries) ReleaseAllClaims(ctx context.Context) ([]*Job, error) {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "UPDATE jobs SET claimed_by = NULL WHERE claimed_by IS NOT NULL "
+	sqlText__ += "RETURNING *; "
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return nil, buildErr
+	}
+
+	var allRows__ []*Job
+
+	rowItr__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
+
+	var targets__ []any
+	for row__, err__ := range rowItr__ {
+		if err__ != nil {
+			return nil, err__
+		}
+
+		cols__, err__ := row__.Columns()
+		if err__ != nil {
+			return nil, err__
+		}
+		if targets__ == nil {
+			targets__ = make([]any, len(cols__))
+		}
+
+		var result__ Job
+
+		cvt__7 := converters.Scanner(&result__.LastFailedAt, func(dst__ *time.Time) sql.Scanner {
+			return basicScanner{dest: dst__}
+		})
+
+		cvt__8 := converters.Scanner(&result__.LastFailedReason, func(dst__ *string) sql.Scanner {
+			return basicScanner{dest: dst__}
+		})
+
+		cvt__10 := converters.Scanner(&result__.ClaimedBy, func(dst__ *int64) sql.Scanner {
+			return basicScanner{dest: dst__}
+		})
+
+		cvt__12 := converters.Scanner(&result__.UniqueKey, func(dst__ *string) sql.Scanner {
+			return basicScanner{dest: dst__}
+		})
+
+		for i__, colName__ := range cols__ {
+			switch colName__ {
+
+			case "id":
+				targets__[i__] = &result__.ID
+
+			case "partition_id":
+				targets__[i__] = &result__.PartitionID
+
+			case "type":
+				targets__[i__] = &result__.Type
+
+			case "subject_type":
+				targets__[i__] = &result__.SubjectType
+
+			case "subject_id":
+				targets__[i__] = &result__.SubjectID
+
+			case "payload":
+				targets__[i__] = &result__.Payload
+
+			case "attempts":
+				targets__[i__] = &result__.Attempts
+
+			case "last_failed_at":
+				targets__[i__] = cvt__7
+
+			case "last_failed_reason":
+				targets__[i__] = cvt__8
+
+			case "run_after":
+				targets__[i__] = &result__.RunAfter
+
+			case "claimed_by":
+				targets__[i__] = cvt__10
+
+			case "created_at":
+				targets__[i__] = &result__.CreatedAt
+
+			case "unique_key":
+				targets__[i__] = cvt__12
+
+			default:
+				if !strings.HasPrefix(colName__, "$$") {
+					return nil, fmt.Errorf("unexpected column %s", colName__)
+				}
+				contextVarTarget__ := modelg.ContextVarsFromContext(ctx).GetScanTarget(colName__[2:])
+				if contextVarTarget__ == nil {
+					var dummy any
+					contextVarTarget__ = &dummy
+				}
+				targets__[i__] = contextVarTarget__
+			}
+		}
+
+		if err := row__.Scan(targets__...); err != nil {
+			return nil, err
+		}
+
+		allRows__ = append(allRows__, &result__)
+
+	}
+
+	return allRows__, nil
+
+}
+
 func (q *generatedJobQueries) ReleaseClaimedJob(ctx context.Context, jobID int64, claimantID int64) (*Job, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
@@ -859,31 +981,6 @@ func (q *generatedJobQueries) ReleaseClaimedJob(ctx context.Context, jobID int64
 	}
 
 	return &result__, sql.ErrNoRows
-
-}
-
-func (q *generatedJobQueries) ReleaseClaimsNotOf(ctx context.Context, claimantID int64) error {
-	var sqlText__ string
-	vars__ := q.db.CreateVariablesScope()
-	var queryBuildErrs__ []error
-	collectErr__ := func(s string, err error) string {
-		if err != nil {
-			queryBuildErrs__ = append(queryBuildErrs__, err)
-		}
-		return s
-	}
-	_ = collectErr__
-
-	sqlText__ += "UPDATE jobs SET claimed_by = NULL WHERE claimed_by IS NOT NULL AND claimed_by != "
-	sqlText__ += vars__.CreatePlaceholder("claimant_id", claimantID)
-	sqlText__ += " "
-	sqlText__ += "; "
-
-	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
-		return buildErr
-	}
-	_, err__ := q.db.Exec(ctx, sqlText__, vars__.QueryArguments()...)
-	return err__
 
 }
 
@@ -1049,6 +1146,127 @@ func (q *generatedJobQueries) RetryClaimedJob(ctx context.Context, jobID int64, 
 	}
 
 	return &result__, sql.ErrNoRows
+
+}
+
+func (q *generatedJobQueries) SelectClaimedJobs(ctx context.Context) ([]*Job, error) {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "SELECT * FROM jobs WHERE claimed_by IS NOT NULL ORDER BY id; "
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return nil, buildErr
+	}
+
+	var allRows__ []*Job
+
+	rowItr__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
+
+	var targets__ []any
+	for row__, err__ := range rowItr__ {
+		if err__ != nil {
+			return nil, err__
+		}
+
+		cols__, err__ := row__.Columns()
+		if err__ != nil {
+			return nil, err__
+		}
+		if targets__ == nil {
+			targets__ = make([]any, len(cols__))
+		}
+
+		var result__ Job
+
+		cvt__7 := converters.Scanner(&result__.LastFailedAt, func(dst__ *time.Time) sql.Scanner {
+			return basicScanner{dest: dst__}
+		})
+
+		cvt__8 := converters.Scanner(&result__.LastFailedReason, func(dst__ *string) sql.Scanner {
+			return basicScanner{dest: dst__}
+		})
+
+		cvt__10 := converters.Scanner(&result__.ClaimedBy, func(dst__ *int64) sql.Scanner {
+			return basicScanner{dest: dst__}
+		})
+
+		cvt__12 := converters.Scanner(&result__.UniqueKey, func(dst__ *string) sql.Scanner {
+			return basicScanner{dest: dst__}
+		})
+
+		for i__, colName__ := range cols__ {
+			switch colName__ {
+
+			case "id":
+				targets__[i__] = &result__.ID
+
+			case "partition_id":
+				targets__[i__] = &result__.PartitionID
+
+			case "type":
+				targets__[i__] = &result__.Type
+
+			case "subject_type":
+				targets__[i__] = &result__.SubjectType
+
+			case "subject_id":
+				targets__[i__] = &result__.SubjectID
+
+			case "payload":
+				targets__[i__] = &result__.Payload
+
+			case "attempts":
+				targets__[i__] = &result__.Attempts
+
+			case "last_failed_at":
+				targets__[i__] = cvt__7
+
+			case "last_failed_reason":
+				targets__[i__] = cvt__8
+
+			case "run_after":
+				targets__[i__] = &result__.RunAfter
+
+			case "claimed_by":
+				targets__[i__] = cvt__10
+
+			case "created_at":
+				targets__[i__] = &result__.CreatedAt
+
+			case "unique_key":
+				targets__[i__] = cvt__12
+
+			default:
+				if !strings.HasPrefix(colName__, "$$") {
+					return nil, fmt.Errorf("unexpected column %s", colName__)
+				}
+				contextVarTarget__ := modelg.ContextVarsFromContext(ctx).GetScanTarget(colName__[2:])
+				if contextVarTarget__ == nil {
+					var dummy any
+					contextVarTarget__ = &dummy
+				}
+				targets__[i__] = contextVarTarget__
+			}
+		}
+
+		if err := row__.Scan(targets__...); err != nil {
+			return nil, err
+		}
+
+		allRows__ = append(allRows__, &result__)
+
+	}
+
+	return allRows__, nil
 
 }
 

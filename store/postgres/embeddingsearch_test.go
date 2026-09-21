@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/partite-ai/mnemonic"
 	"github.com/partite-ai/mnemonic/store"
 )
 
@@ -69,7 +70,7 @@ func TestASearchByMeaningFindsATaggedFactBehindNearerOnes(t *testing.T) {
 
 	got := nearestOf(t, s, store.RecallFilter{
 		Types: []store.RecordType{store.RecordFact},
-		Tags:  []store.Tag{{Key: "project", Value: "x"}},
+		Tags:  []store.TagMatch{store.MatchTag("project", "x")},
 	}, 2)
 	if want := []int64{int64(ids[5])}; !slices.Equal(got, want) {
 		t.Errorf("the search of project:x found %v, want %v", got, want)
@@ -169,59 +170,61 @@ func TestASearchByMeaningReadsTheTimeWindowFromTheRecord(t *testing.T) {
 	}
 }
 
-// ScopeTags narrows to the facts a scope produced for one value, and Tags
-// matches any tag a fact carries. A fact of the unsliced scope that came from a
-// document tagged user:bob carries user:bob, so Tags returns it and ScopeTags
-// does not. Every arm and the measure agree.
-func TestScopeTagsNarrowToTheFactsThatAScopeProduced(t *testing.T) {
+// A scope names the key it writes, and that key is its own: a recall of it
+// narrows to the records that scope produced. A fact keeps every tag of its
+// source except the ones under that key, so the source tag that selected it is
+// still there and still reads more widely. Every arm and the measure agree.
+func TestTheKeyOfAScopeNarrowsToTheFactsItProduced(t *testing.T) {
 	s := open(t)
 	chunk, pass := factPartition(t, s)
-	var user store.ScopeID
+	var audience store.ScopeID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
 		var err error
-		user, err = tx.CreateScope(ctx, store.Scope{Key: "user", Name: "The user"})
+		audience = store.ScopeID(declareScope(t, "tenant",
+			mnemonic.Scope{Key: "audience", Match: "user"}).ID)
 		return err
 	}); err != nil {
 		t.Fatalf("CreateScope() = %v", err)
 	}
 	bob := store.Tag{Key: "user", Value: "bob"}
+	ofBob := store.Tag{Key: "audience", Value: "bob"}
+
+	// One fact from the unsliced scope, which keeps user:bob without an
+	// audience tag, and one from the audience scope, which has both.
 	all := factsWith(t, s, chunk, pass.Scope, fact("Bob moved to Lisbon", near, bob))
 	scoped := fact("Bob moved to Lisbon", far)
-	scoped.Tags = []store.Tag{bob}
-	ofUser := factsWith(t, s, chunk, user, scoped)
+	scoped.Tags = []store.Tag{bob, ofBob}
+	produced := factsWith(t, s, chunk, audience, scoped)
 
 	facts := []store.RecordType{store.RecordFact}
-	byScope := store.RecallFilter{Types: facts, ScopeTags: []store.Tag{bob}}
-	byTag := store.RecallFilter{Types: facts, Tags: []store.Tag{bob}}
+	byScope := store.RecallFilter{Types: facts, Tags: []store.TagMatch{store.MatchTag(ofBob.Key, ofBob.Value)}}
+	bySource := store.RecallFilter{Types: facts, Tags: []store.TagMatch{store.MatchTag(bob.Key, bob.Value)}}
 
-	if got, want := nearestOf(t, s, byScope, 10), []int64{int64(ofUser[0])}; !slices.Equal(got, want) {
-		t.Errorf("the search by meaning of the scope found %v, want %v", got, want)
+	if got, want := nearestOf(t, s, byScope, 10), []int64{int64(produced[0])}; !slices.Equal(got, want) {
+		t.Errorf("the search by meaning of the key of the scope found %v, want %v", got, want)
 	}
-	if got, want := nearestOf(t, s, byTag, 10), []int64{int64(all[0]), int64(ofUser[0])}; !slices.Equal(got, want) {
-		t.Errorf("the search by meaning of the tag found %v, want %v", got, want)
+	if got, want := nearestOf(t, s, bySource, 10), []int64{int64(all[0]), int64(produced[0])}; !slices.Equal(got, want) {
+		t.Errorf("the search by meaning of the source tag found %v, want %v", got, want)
 	}
 
 	words := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
 		return tx.SearchText(ctx, byScope, "Lisbon", nil, 10)
 	})
-	if len(words) != 1 || words[0].ID != int64(ofUser[0]) {
-		t.Errorf("the search over words of the scope found %v, want the fact of the user scope", words)
+	if len(words) != 1 || words[0].ID != int64(produced[0]) {
+		t.Errorf("the search over words of the key of the scope found %v, want the fact it produced", words)
 	}
 
-	// A fact keeps its scope tag when the scope is removed, and every arm
-	// still reads it.
-	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		return tx.DeleteScope(ctx, user)
-	}); err != nil {
-		t.Fatalf("DeleteScope() = %v", err)
-	}
-	if got, want := nearestOf(t, s, byScope, 10), []int64{int64(ofUser[0])}; !slices.Equal(got, want) {
+	// A fact keeps its tags when the application stops declaring the scope, and
+	// every arm still reads it. A scope is not stored, so there is nothing to
+	// remove: it simply is not passed again.
+	forgetScopes()
+	if got, want := nearestOf(t, s, byScope, 10), []int64{int64(produced[0])}; !slices.Equal(got, want) {
 		t.Errorf("the search by meaning of a removed scope found %v, want %v", got, want)
 	}
 	words = search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
 		return tx.SearchText(ctx, byScope, "Lisbon", nil, 10)
 	})
-	if len(words) != 1 || words[0].ID != int64(ofUser[0]) {
+	if len(words) != 1 || words[0].ID != int64(produced[0]) {
 		t.Errorf("the search over words of a removed scope found %v, want the fact it produced", words)
 	}
 }
@@ -296,28 +299,31 @@ func TestASearchByMeaningReturnsTheEntitiesOfItsSeeds(t *testing.T) {
 	}
 }
 
-// A search that names two scope tags runs one search for each and merges them,
-// and the seeds are the first of the merged order.
-func TestTheSeedsOfASearchOfTwoScopeTagsAreTheNearestOfBoth(t *testing.T) {
+// A search that names two tags returns the records that hold both, so the seeds
+// come from the nearest record of the intersection and not from a record that
+// holds one tag of it.
+func TestTheSeedsOfASearchOfTwoTagsAreTheNearestThatHoldsBoth(t *testing.T) {
 	s := open(t)
 	chunk, _ := factPartition(t, s)
 	var people []store.EntityID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		user, err := tx.CreateScope(ctx, store.Scope{Key: "user", Name: "The user"})
-		if err != nil {
-			return err
-		}
+		user := store.ScopeID(declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"}).ID)
+		var err error
 		people, err = tx.CreateEntities(ctx, []store.NewEntity{
 			{Name: "Ann", Normalized: "ann"}, {Name: "Ben", Normalized: "ben"},
 		})
 		if err != nil {
 			return err
 		}
-		ofBob := fact("Ben", far)
-		ofBob.Tags, ofBob.Entities = []store.Tag{{Key: "user", Value: "bob"}}, []store.EntityID{people[1]}
-		ofAlice := fact("Ann", near)
-		ofAlice.Tags, ofAlice.Entities = []store.Tag{{Key: "user", Value: "alice"}}, []store.EntityID{people[0]}
-		_, err = putFacts(ctx, tx, chunk, user, []store.FactInput{ofBob, ofAlice})
+		// The nearer fact holds one tag of the filter, and the further one
+		// holds both.
+		ofOne := fact("Ann", near)
+		ofOne.Tags = []store.Tag{{Key: "user", Value: "bob"}}
+		ofOne.Entities = []store.EntityID{people[0]}
+		ofBoth := fact("Ben", far)
+		ofBoth.Tags = []store.Tag{{Key: "user", Value: "bob"}, {Key: "topic", Value: "moving"}}
+		ofBoth.Entities = []store.EntityID{people[1]}
+		_, err = putFacts(ctx, tx, chunk, user, []store.FactInput{ofOne, ofBoth})
 		return err
 	}); err != nil {
 		t.Fatalf("write the facts: %v", err)
@@ -327,39 +333,37 @@ func TestTheSeedsOfASearchOfTwoScopeTagsAreTheNearestOfBoth(t *testing.T) {
 	if err := s.Read(t.Context(), "tenant", func(ctx context.Context, tx store.ReadTx) error {
 		var err error
 		_, got, err = tx.SearchEmbedding(ctx, store.RecallFilter{
-			Types:     []store.RecordType{store.RecordFact},
-			ScopeTags: []store.Tag{{Key: "user", Value: "bob"}, {Key: "user", Value: "alice"}},
+			Types: []store.RecordType{store.RecordFact},
+			Tags:  []store.TagMatch{store.MatchTag("user", "bob"), store.MatchTag("topic", "moving")},
 		}, store.Embedding{Format: searchFormat, Vector: near}, 10,
 			store.GraphSeeds{Kind: store.RecordFact, Count: 1})
 		return err
 	}); err != nil {
 		t.Fatalf("SearchEmbedding() = %v", err)
 	}
-	if want := []store.EntityID{people[0]}; !slices.Equal(got, want) {
-		t.Errorf("the nearest fact of either scope tag seeds %v, want %v", got, want)
+	if want := []store.EntityID{people[1]}; !slices.Equal(got, want) {
+		t.Errorf("the nearest fact of both tags seeds %v, want %v", got, want)
 	}
 }
 
-// A search that names two scope tags returns the records of both in one order,
-// nearest first, and none of a scope it does not name.
-func TestASearchByMeaningOfTwoScopeTagsReadsBothAndNoOther(t *testing.T) {
+// A search that names two tags returns the records that hold both, and none
+// that holds one of them. A broader read is two recalls.
+func TestASearchByMeaningOfTwoTagsReadsTheRecordsThatHoldBoth(t *testing.T) {
 	s := open(t)
 	chunk, _ := factPartition(t, s)
 	var ids []store.FactID
 	if err := s.Write(t.Context(), "tenant", func(ctx context.Context, tx store.WriteTx) error {
-		user, err := tx.CreateScope(ctx, store.Scope{Key: "user", Name: "The user"})
-		if err != nil {
-			return err
-		}
-		of := func(text, who string, vector []float32) store.FactInput {
+		user := store.ScopeID(declareScope(t, "tenant", mnemonic.Scope{Key: "user", Match: "user"}).ID)
+		var err error
+		of := func(text, who, topic string, vector []float32) store.FactInput {
 			in := fact(text, vector)
-			in.Tags = []store.Tag{{Key: "user", Value: who}}
+			in.Tags = []store.Tag{{Key: "user", Value: who}, {Key: "topic", Value: topic}}
 			return in
 		}
 		ids, err = putFacts(ctx, tx, chunk, user, []store.FactInput{
-			of("Bob moved", "bob", far),
-			of("Alice moved", "alice", []float32{0.95, 0.05, 0}),
-			of("Carol moved", "carol", near),
+			of("Bob moved", "bob", "moving", far),
+			of("Bob cooked", "bob", "cooking", []float32{0.95, 0.05, 0}),
+			of("Alice moved", "alice", "moving", near),
 		})
 		return err
 	}); err != nil {
@@ -367,10 +371,19 @@ func TestASearchByMeaningOfTwoScopeTagsReadsBothAndNoOther(t *testing.T) {
 	}
 
 	got := nearestOf(t, s, store.RecallFilter{
-		Types:     []store.RecordType{store.RecordFact},
-		ScopeTags: []store.Tag{{Key: "user", Value: "bob"}, {Key: "user", Value: "alice"}},
+		Types: []store.RecordType{store.RecordFact},
+		Tags:  []store.TagMatch{store.MatchTag("user", "bob"), store.MatchTag("topic", "moving")},
+	}, 10)
+	if want := []int64{int64(ids[0])}; !slices.Equal(got, want) {
+		t.Errorf("the search of bob and moving found %v, want the fact that holds both %v", got, want)
+	}
+
+	// Each tag on its own reads more, which is what two recalls give.
+	got = nearestOf(t, s, store.RecallFilter{
+		Types: []store.RecordType{store.RecordFact},
+		Tags:  []store.TagMatch{store.MatchTag("user", "bob")},
 	}, 10)
 	if want := []int64{int64(ids[1]), int64(ids[0])}; !slices.Equal(got, want) {
-		t.Errorf("the search of bob and alice found %v, want alice then bob %v", got, want)
+		t.Errorf("the search of bob alone found %v, want both of his facts %v", got, want)
 	}
 }

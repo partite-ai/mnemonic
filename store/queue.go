@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/partite-ai/optional"
@@ -15,13 +17,6 @@ var (
 	// ErrClaimLost reports work that finished after its claim was released.
 	// The result is not written, and the job runs again.
 	ErrClaimLost = errors.New("mnemonic: claim lost")
-
-	// ErrSuperseded reports a claimant that another one replaced. Its pools
-	// are finished, and it takes no more work.
-	//
-	// A store returns this only when it allows one claimant at a time. A store
-	// that allows several never returns it.
-	ErrSuperseded = errors.New("mnemonic: claimant superseded")
 
 	// ErrJobClaimed reports a job that the queue holds at most one of, which a
 	// claimant has already claimed. The job is not written.
@@ -67,9 +62,9 @@ type Job struct {
 
 	Type JobType
 
-	// Subject is the record the work is about. Removing that record removes
-	// the job with it.
-	Subject RecordRef
+	// Subject is what the work is about. Removing that subject removes the job
+	// with it.
+	Subject JobSubject
 
 	// Payload holds what the work needs, such as the chunks that one
 	// extraction call reads. Mnemonic reads it, and the store reads none of it.
@@ -89,11 +84,11 @@ type Job struct {
 // A JobSpec is work to queue.
 type JobSpec struct {
 	Type    JobType
-	Subject RecordRef
+	Subject JobSubject
 	Payload []byte
 
 	// Unique says the queue holds at most one of this work at a time. The
-	// store writes the job when the queue holds no job of this type, this
+	// store writes the job only when the queue has none of this type, this
 	// subject and this UniqueKey in this partition, and otherwise writes none.
 	//
 	// When the queue holds one already and no claimant holds it, its time to
@@ -128,11 +123,39 @@ type JobSpec struct {
 // for that work states what the work is about and the store finds it.
 type JobSet struct {
 	Type     JobType
-	Subjects []RecordRef
+	Subjects []JobSubject
+}
+
+// A JobSubject is what one job is about. It is a record for the work that reads
+// one, and a scope for a consolidation pass, so the identity is text: a record
+// writes its number and a scope writes its own identity.
+type JobSubject struct {
+	Type RecordType
+	ID   string
+}
+
+// RecordSubject returns a record as the subject of a job.
+func RecordSubject(ref RecordRef) JobSubject {
+	return JobSubject{Type: ref.Type, ID: strconv.FormatInt(ref.ID, 10)}
+}
+
+// ScopeSubject returns a scope as the subject of a job.
+func ScopeSubject(id ScopeID) JobSubject {
+	return JobSubject{Type: RecordScope, ID: string(id)}
+}
+
+// Record returns the record this subject names. It fails for a subject that
+// names something else, such as the scope of a consolidation pass.
+func (s JobSubject) Record() (RecordRef, error) {
+	id, err := strconv.ParseInt(s.ID, 10, 64)
+	if err != nil {
+		return RecordRef{}, fmt.Errorf("the subject %q of a %s job is not a record", s.ID, s.Type)
+	}
+	return RecordRef{Type: s.Type, ID: id}, nil
 }
 
 // A ChunkJob is work written along with a chunk. Its subject is that chunk, so
-// it names no subject of its own.
+// it has no subject.
 type ChunkJob struct {
 	Type    JobType
 	Payload []byte
@@ -199,8 +222,7 @@ type FailedJobSearch struct {
 	Partition optional.Optional[Partition]
 }
 
-// A ClaimFilter narrows what a claim takes. Its zero value takes any job and
-// no periodic work.
+// A ClaimFilter narrows what a claim takes. Its zero value accepts any job.
 //
 // It states what a node is willing to run, so an application that keeps its
 // background work on one machine gives that machine a filter and gives every
@@ -212,41 +234,27 @@ type ClaimFilter struct {
 	// Partitions are the partitions to take work from. An empty Partitions
 	// takes work from every partition.
 	Partitions []Partition
-
-	// Schedules are the names of the periodic work to take. A claim takes the
-	// periodic work of no other name, so an empty Schedules takes none.
-	Schedules []string
 }
 
 // A Claimant owns a set of claims.
 //
-// A store releases the claims of a claimant that closes, and those of a
-// claimant whose process stopped. It keeps the claims of a claimant that is
-// paused, however long the pause lasts, so no claim needs a lease and no work
-// is taken away from a process that is merely slow.
+// A store releases the claims of a claimant that closes. How it frees the
+// claims of a claimant whose process died is up to the store, and each store
+// documents what the application must do to recover them.
 //
-// An application opens one claimant and holds it for as long as its pools run.
-// Every method is safe to call from several goroutines.
+// An application opens as many claimants as it wants, and keeps each one for as
+// long as its work runs. Every method is safe to call from several
+// goroutines.
 type Claimant interface {
-	// Claim takes up to n pieces of work: first the periodic work of each name
-	// in the filter whose time has come and that no other claimant holds, then
-	// the jobs that match the filter, oldest first, among the jobs whose time
-	// to run has come. It returns fewer than n when there is less to take, and
-	// none when there is none.
+	// Claim takes up to n jobs matching the filter, oldest first, among those
+	// due to run and not already claimed. It returns fewer than n when less is
+	// available, and an empty slice when nothing is.
 	//
-	// It takes everything in one transaction. A claim that fails takes
-	// nothing, so a failure leaves no schedule held and no job claimed.
-	//
-	// The row is the schedule and the claim on it is the lock: a tick that
-	// arrives while a run is in flight finds it held and passes, so one tick
-	// makes one run however many processes ask.
+	// It takes them in one transaction, so a failed claim takes nothing.
 	//
 	// The jobs it returns may run on as many goroutines as the application
 	// chooses, and each completes independently.
-	//
-	// It returns [ErrSuperseded] from a store that allows one claimant at a
-	// time, once another claimant has replaced this one.
-	Claim(ctx context.Context, f ClaimFilter, n int) ([]Schedule, []Job, error)
+	Claim(ctx context.Context, f ClaimFilter, n int) ([]Job, error)
 
 	// Done writes the result of one job and takes the job out of the queue.
 	// The two commit together, so a job that is still in the queue is a job
@@ -281,32 +289,10 @@ type Claimant interface {
 	// through the ordinary path.
 	Abandon(ctx context.Context, j Job, reason string) error
 
-	// FinishSchedule releases the claim and sets the next run. A failure that
-	// the run reports is recorded on the schedule and counts an attempt, and a
-	// run that reports none returns the count to zero.
-	//
-	// It is how periodic work goes on: the row stands, so the schedule
-	// outlives every run of it, and nothing removes it.
-	//
-	// It returns [ErrClaimLost], and changes nothing, when this claimant no
-	// longer holds the schedule. The claimant that holds it records its own
-	// run.
-	FinishSchedule(ctx context.Context, s Schedule, next time.Time, failure string) error
-
-	// ReleaseSchedule releases the claim on periodic work that did not run.
-	// The schedule keeps its next run, its attempts and its last run, because
-	// no run happened. Its time had come when it was claimed, so the next
-	// claim takes it at once.
-	//
-	// It returns [ErrClaimLost], and changes nothing, when this claimant no
-	// longer holds the schedule.
-	ReleaseSchedule(ctx context.Context, s Schedule) error
-
 	// FencedStore returns a store whose write transactions commit only while
 	// this claimant still holds its claims. A write that reaches its commit
-	// after the claimant lost them writes nothing and returns an error, which
-	// is [ErrSuperseded] from a store that allows one claimant at a time. Reads
-	// are not constrained.
+	// after the claimant lost them writes nothing and returns an error. Reads
+	// are unaffected. A store that never revokes a claim returns itself.
 	//
 	// The work of a job writes through it. Work can commit many times before
 	// [Claimant.Done] takes its job out of the queue, and each of those commits

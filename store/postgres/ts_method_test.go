@@ -14,7 +14,7 @@ import (
 )
 
 // pgTextSearchStore returns a store that searches with BM25, and skips where the
-// database it runs against holds no pg_textsearch.
+// database it runs against has no pg_textsearch.
 func pgTextSearchStore(t *testing.T, opts ...Option) *Store {
 	t.Helper()
 	s := open(t, append([]Option{WithPgTextSearch()}, opts...)...)
@@ -34,7 +34,7 @@ func bulkMemoryRows(t *testing.T, s *Store, n int) {
 	document, _ := indexedChunk(t, s, "the first chunk of the document",
 		time.Date(2015, 3, 1, 0, 0, 0, 0, time.UTC), nil)
 	_ = document
-	if _, err := s.pool.Exec(t.Context(), `
+	if _, err := s.db.Exec(t.Context(), `
 		INSERT INTO chunks (document_id, idx, text, indexed, partition_id, conversation, tokens)
 		SELECT d.id, g, 'record ' || g || ' bob moved to lisbon and rents a flat near the river',
 		       true, d.partition_id, d.conversation, 12
@@ -80,6 +80,29 @@ func planOfExtension(t *testing.T, s *Store, words, links string) string {
 	return out.String()
 }
 
+// migrateForFTS shapes the schema of a store for the built-in full-text search
+// and reads the new shape back into the store.
+//
+// The column and the indexes that each way of searching words reads are written
+// with the migrations, so a test that changes which one is there runs the
+// migrations again with the other asked for.
+func migrateForFTS(t *testing.T, s *Store) {
+	t.Helper()
+	db, err := openDatabase(t, s)
+	if err != nil {
+		t.Fatalf("open the database of the store: %v", err)
+	}
+	defer db.Close()
+	if err := MigrateDB(t.Context(), db); err != nil {
+		t.Fatalf("MigrateDB() = %v", err)
+	}
+	method, err := s.readTextShape(t.Context())
+	if err != nil {
+		t.Fatalf("readTextShape() = %v", err)
+	}
+	s.textSearchMethod = method
+}
+
 func TestAStoreOpenedForPgTextSearchBuildsBothIndexes(t *testing.T) {
 	s := pgTextSearchStore(t)
 	var built bool
@@ -94,9 +117,7 @@ func TestAStoreOpenedForPgTextSearchBuildsBothIndexes(t *testing.T) {
 	if !built {
 		t.Error("the store did not build the indexes it was opened for")
 	}
-	if err := s.useFTS(t.Context()); err != nil {
-		t.Fatalf("useFTS() = %v", err)
-	}
+	migrateForFTS(t, s)
 	if err := s.read(t.Context(), func(ctx context.Context, c *conn) error {
 		var err error
 		built, err = c.q.memorySearch.SelectTextIndexesBuilt(ctx,
@@ -147,9 +168,7 @@ func TestPgTextSearchRemovesTheIndexOverTheLexemes(t *testing.T) {
 		t.Error("the index over the lexemes stands with the column gone")
 	}
 
-	if err := s.useFTS(t.Context()); err != nil {
-		t.Fatalf("useFTS() = %v", err)
-	}
+	migrateForFTS(t, s)
 	if !held(column) {
 		t.Error("turning the extension off did not write the lexemes again")
 	}
@@ -159,7 +178,6 @@ func TestPgTextSearchRemovesTheIndexOverTheLexemes(t *testing.T) {
 
 	// The lexemes are written again from the same expression the migration
 	// states, so a search by words finds what it found before.
-	s.textSearchMethod = FTS
 	got := search(t, s, func(ctx context.Context, tx store.ReadTx) ([]store.RecordRef, error) {
 		return tx.SearchText(ctx, store.RecallFilter{
 			Types: []store.RecordType{store.RecordFact},
@@ -227,7 +245,7 @@ func TestPgTextSearchKeepsEveryTermOfAQuery(t *testing.T) {
 	}
 }
 
-// The index holds no stopword, so a search for one matches nothing and a search
+// The index has no stopword, so a search for one matches nothing and a search
 // that holds one beside a real word matches on the real word alone.
 func TestTheIndexHoldsNoStopword(t *testing.T) {
 	s := pgTextSearchStore(t)
@@ -251,7 +269,7 @@ func TestTheIndexHoldsNoStopword(t *testing.T) {
 		t.Errorf("queryWords() of stopwords = %v, want none", got)
 	}
 	if got := words("to the city"); !slices.Equal(got, []string{"city"}) {
-		t.Errorf("queryWords() = %v, want the word that is no stopword", got)
+		t.Errorf("queryWords() = %v, want the word that is not a stopword", got)
 	}
 }
 
@@ -294,7 +312,7 @@ func TestASearchUnderPgTextSearchFindsARecordByItsWords(t *testing.T) {
 	}
 }
 
-// A record that holds no word of the query is still returned where it links to
+// A record that has no word of the query is still returned where it links to
 // an entity the search asks about. That is what the entity half of a search is
 // for, and the weight is what keeps such a record below one that holds a word.
 func TestASearchUnderPgTextSearchReturnsARecordThatOnlyLinksToAnEntity(t *testing.T) {
@@ -318,7 +336,7 @@ func TestASearchUnderPgTextSearchReturnsARecordThatOnlyLinksToAnEntity(t *testin
 	}
 }
 
-// A store asked for BM25 against a database that holds no pg_textsearch opens
+// A store asked for BM25 against a database that has no pg_textsearch opens
 // and searches with PostgreSQL's built-in full-text search.
 func TestAStoreWithoutTheExtensionFallsBack(t *testing.T) {
 	s := open(t, WithPgTextSearch())

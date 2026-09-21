@@ -5,7 +5,7 @@ import (
 )
 
 func TestTheSimilarityThresholdDefaultsAndValidates(t *testing.T) {
-	e, err := New(&fakeStore{}, WithoutWork())
+	e, err := New(&fakeStore{})
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
@@ -15,7 +15,7 @@ func TestTheSimilarityThresholdDefaultsAndValidates(t *testing.T) {
 	}
 
 	// A threshold of zero is one an application can choose.
-	zero, err := New(&fakeStore{}, WithoutWork(), WithMinSimilarity(0))
+	zero, err := New(&fakeStore{}, WithMinSimilarity(0))
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}
@@ -25,7 +25,7 @@ func TestTheSimilarityThresholdDefaultsAndValidates(t *testing.T) {
 	}
 
 	for _, bad := range []float64{-1.5, 1.5} {
-		if _, err := New(&fakeStore{}, WithoutWork(), WithMinSimilarity(bad)); err == nil {
+		if _, err := New(&fakeStore{}, WithMinSimilarity(bad)); err == nil {
 			t.Errorf("a similarity of %v was taken, want an error", bad)
 		}
 	}

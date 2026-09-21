@@ -45,7 +45,7 @@ func (c *conn) searchMemoryText(ctx context.Context, f store.RecallFilter, query
 	// The entities go in the same match as the words, so one score holds
 	// both. A record that links to one of them and holds none of the words is
 	// returned, low: the entities column carries a tenth of the weight of the
-	// body. A query that holds no word the index holds still matches the
+	// body. A query that has no word the index holds still matches the
 	// records that link to one of the entities.
 	var held string
 	if words := matchAny(kept); words != "" {
@@ -216,7 +216,7 @@ func ranked(rising bool, limit int, sets ...[]candidate) []candidate {
 // writes it into a query. The table is the alias the query gives the index.
 //
 // The state reaches the rows of facts and no other row, because an observation
-// holds no state.
+// has no state.
 func memoryFilter(f store.RecallFilter, table string) models.MemoryFilter {
 	out := models.MemoryFilter{
 		Table:      table,
@@ -224,10 +224,7 @@ func memoryFilter(f store.RecallFilter, table string) models.MemoryFilter {
 		FactState:  string(store.FactActive),
 		MinFacts:   f.MinFacts,
 		TimeWindow: timeWindow(f.TimeWindow),
-		ScopeTags:  modelTags(f.ScopeTags),
 	}
-	for _, t := range f.Tags {
-		out.Tags = append(out.Tags, models.Tag{Key: t.Key, Value: t.Value})
-	}
+	out.Tags = modelMatches(f.Tags)
 	return out
 }

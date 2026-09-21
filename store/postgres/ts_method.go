@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -125,106 +124,28 @@ const (
 // the extension is installed, and [FTS] otherwise.
 func (s *Store) TextSearchMethod() TextSearchMethod { return s.textSearchMethod }
 
-// ensureTextShape builds what the store's way of searching words reads, and
-// removes what the other way reads.
+// readTextShape reports the way of searching words that the schema is built
+// for, which is what a store over it searches with.
 //
-// The migration creates the text of a record and nothing more. Everything each
-// way of searching needs beside it is created here and removed here, so one
-// object has one owner. It runs on every open, and an open that finds the shape
-// it needs writes nothing.
-func (s *Store) ensureTextShape(ctx context.Context) error {
-	if s.textSearchMethod == PgTextSearch {
-		return s.usePgTextSearch(ctx)
-	}
-	return s.useFTS(ctx)
-}
-
-// usePgTextSearch builds the BM25 indexes and removes the lexemes of a record
-// with the index over them.
-//
-// It fails where pg_textsearch is not installed. The server loads the extension
-// at its start rather than on a statement, so a database that was not started
-// with it cannot be given it here.
-func (s *Store) usePgTextSearch(ctx context.Context) error {
-	return s.write(ctx, func(ctx context.Context, c *conn) error {
-		missing, err := c.q.memorySearch.SelectMissingExtensions(ctx,
-			models.Names{pgTextSearchExtension})
-		if err != nil {
-			return fmt.Errorf("read the extensions of the database: %w", err)
-		}
-		if len(missing) > 0 {
-			return errors.New("build the text indexes: the database has no " +
-				pgTextSearchExtension)
-		}
-		config, err := c.q.memorySearch.SelectTextSearchConfig(ctx, englishTextConfig)
-		if err != nil {
-			return fmt.Errorf("read the text search configuration: %w", err)
-		}
-		if !config.HasValue() {
-			return fmt.Errorf("read the text search configuration: the store has no %s",
-				englishTextConfig)
-		}
-		// The body of a record is never empty, so its index is built on the
-		// column. A record links to nothing often, and a row whose column is
-		// empty is left out of an index, so the links carry a token that stands
-		// for every record and the two indexes then cover the same records.
-		for _, index := range []struct{ name, over models.SQLName }{
-			{bodyTextIndex, models.SQLName(models.BodyIndexed(searchTable))},
-			{linksTextIndex, models.SQLName(models.LinksIndexed(searchTable))},
-		} {
-			err := c.q.memorySearch.CreateBM25Index(ctx, index.name, index.over,
-				models.SQLName(config.Value()))
-			if err != nil {
-				return fmt.Errorf("build the index %s: %w", index.name, err)
-			}
-		}
-		// Nothing reads the lexemes of a record here: this store ranks and
-		// matches with the indexes above. The column is written on every write
-		// and the index over it is kept on every write, so both go.
-		if err := c.q.memorySearch.DropLexemes(ctx, lexemeColumn); err != nil {
-			return fmt.Errorf("remove the lexemes of a record: %w", err)
-		}
-		return nil
-	})
-}
-
-// useFTS writes the lexemes of a record with the index over them, and removes
-// the BM25 indexes.
-func (s *Store) useFTS(ctx context.Context) error {
-	return s.write(ctx, func(ctx context.Context, c *conn) error {
-		for _, name := range []models.SQLName{bodyTextIndex, linksTextIndex} {
-			if err := c.q.memorySearch.DropBM25Index(ctx, name); err != nil {
-				return fmt.Errorf("remove the index %s: %w", name, err)
-			}
-		}
-		// A store that held no lexemes writes them for every record it holds,
-		// which costs as long as the records are many. Only the first open
-		// after the extension is turned off pays it.
-		if err := c.q.memorySearch.CreateLexemes(ctx, lexemeColumn, lexemesOf); err != nil {
-			return fmt.Errorf("write the lexemes of a record: %w", err)
-		}
-		if err := c.q.memorySearch.CreateLexemeIndex(ctx, lexemeIndex, lexemeColumn); err != nil {
-			return fmt.Errorf("build the index over the lexemes of a record: %w", err)
-		}
-		return nil
-	})
-}
-
-// textSearchReady reports whether the database has pg_textsearch.
-//
-// It reports false and no error where the database does not. The extension is
-// created by an application, as those of [RequiredExtensions] are, and a store
-// that was asked for it and does not find it searches with [FTS].
-func (s *Store) textSearchReady(ctx context.Context) (bool, error) {
-	var missing models.Names
+// The shape is written with the migrations, because every statement that writes
+// it changes a column or an index of a table they wrote. A store reads which
+// one is there and searches that way, so a store that is not the owner of those
+// tables needs no rights over them.
+func (s *Store) readTextShape(ctx context.Context) (TextSearchMethod, error) {
+	var built bool
 	err := s.read(ctx, func(ctx context.Context, c *conn) error {
 		var err error
-		missing, err = c.q.memorySearch.SelectMissingExtensions(ctx,
-			models.Names{pgTextSearchExtension})
+		built, err = c.q.memorySearch.SelectTextIndexesBuilt(ctx,
+			models.Names{string(bodyTextIndex), string(linksTextIndex)})
 		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("read the extensions of the database: %w", err)
+		return FTS, fmt.Errorf("read the way the schema searches words: %w", err)
 	}
-	return len(missing) == 0, nil
+	if built {
+		return PgTextSearch, nil
+	}
+	return FTS, nil
 }
+
+// textSearchReady reports whether the database has pg_textsearch.

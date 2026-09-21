@@ -20,91 +20,6 @@ CREATE TABLE partitions (
     key TEXT NOT NULL UNIQUE
 );
 
--- A scope is one pass over the content: what it selects, what it is told to take
--- from what it selects, and the vocabulary it puts on what it writes.
---
--- kind is 0 for a sliced scope and 1 for an unsliced one. A sliced scope selects
--- a document that holds a tag with key, and that document is processed one time
--- for each value of the key. An unsliced scope selects a document that holds a
--- tag that starts with match_prefix, read as the key of the tag, a colon and the
--- value, and that document is processed one time. An empty match_prefix selects
--- every document.
---
--- key and value are the tag that the scope applies to the records it produces.
--- value is empty for a sliced scope, which takes the value of each pass from
--- the document, so the unique index gives a partition one sliced scope for each
--- key and lets two unsliced scopes share a key with different values.
---
--- name and description are what an application shows in a list of scopes and
--- what that list searches; mnemonic reads neither. labels is the controlled
--- vocabulary as JSON, because mnemonic writes it and reads it whole and no query
--- selects inside it.
---
--- extraction_enabled and consolidation_enabled are 1 for a layer that reads this
--- scope and 0 for one that leaves it alone. A layer that is off gets no new
--- work, a planner plans none of the work the scope already holds for it, and
--- that work stays where it is until the layer is on again.
---
--- extraction_model and consolidation_model are the model ids that mnemonic gives
--- the model provider for the work of each layer. Both are empty for a scope that
--- names none. Two scopes share one extraction call when they share the model id
--- as well as the instructions and the vocabulary.
-CREATE TABLE scopes (
-    id                         INTEGER PRIMARY KEY AUTOINCREMENT,
-    partition_id               INTEGER NOT NULL REFERENCES partitions (id) ON DELETE CASCADE,
-    kind                       INTEGER NOT NULL DEFAULT 0,
-    key                        TEXT NOT NULL,
-    value                      TEXT NOT NULL DEFAULT '',
-    match_prefix               TEXT NOT NULL DEFAULT '',
-    extraction_instructions    TEXT NOT NULL DEFAULT '',
-    consolidation_instructions TEXT NOT NULL DEFAULT '',
-    extraction_model           TEXT NOT NULL DEFAULT '',
-    consolidation_model        TEXT NOT NULL DEFAULT '',
-    ingest_watermark           INTEGER NOT NULL DEFAULT 0,
-    backfill_position          INTEGER NOT NULL DEFAULT 0,
-    labels                     TEXT NOT NULL DEFAULT '',
-    name                       TEXT NOT NULL DEFAULT '',
-    description                TEXT NOT NULL DEFAULT '',
-    extraction_enabled         INTEGER NOT NULL DEFAULT 1,
-    consolidation_enabled      INTEGER NOT NULL DEFAULT 1,
-    created_at                 TEXT NOT NULL DEFAULT '0001-01-01 00:00:00+00:00',
-    updated_at                 TEXT NOT NULL DEFAULT '0001-01-01 00:00:00+00:00',
-    UNIQUE (partition_id, key, value)
-);
-
--- The search over a list of scopes. It holds the name and the description and
--- no other column, so a search reads what a person wrote and never a prompt.
-CREATE VIRTUAL TABLE scopes_fts USING fts5(
-    name,
-    description,
-    content = 'scopes',
-    content_rowid = 'id',
-    tokenize = 'unicode61'
-);
-
--- +goose StatementBegin
-CREATE TRIGGER scopes_fts_insert AFTER INSERT ON scopes BEGIN
-    INSERT INTO scopes_fts (rowid, name, description)
-    VALUES (new.id, new.name, new.description);
-END;
--- +goose StatementEnd
-
--- +goose StatementBegin
-CREATE TRIGGER scopes_fts_delete AFTER DELETE ON scopes BEGIN
-    INSERT INTO scopes_fts (scopes_fts, rowid, name, description)
-    VALUES ('delete', old.id, old.name, old.description);
-END;
--- +goose StatementEnd
-
--- +goose StatementBegin
-CREATE TRIGGER scopes_fts_update AFTER UPDATE ON scopes BEGIN
-    INSERT INTO scopes_fts (scopes_fts, rowid, name, description)
-    VALUES ('delete', old.id, old.name, old.description);
-    INSERT INTO scopes_fts (rowid, name, description)
-    VALUES (new.id, new.name, new.description);
-END;
--- +goose StatementEnd
-
 CREATE TABLE documents (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     partition_id INTEGER NOT NULL REFERENCES partitions (id) ON DELETE CASCADE,
@@ -117,7 +32,12 @@ CREATE TABLE documents (
     conversation TEXT NOT NULL DEFAULT '',
     sequence     INTEGER NOT NULL DEFAULT 0,
     speaker_name TEXT,
-    speaker_role TEXT
+    speaker_role TEXT,
+
+    -- extracted says whether this document has been matched against the scopes
+    -- of its partition. A planning run sets it, and no later run reads the
+    -- document again: a scope declared afterwards reads it through a backfill.
+    extracted    INTEGER NOT NULL DEFAULT 0
 );
 
 -- An external identity names one document of a partition. SQLite holds many
@@ -224,7 +144,7 @@ CREATE TABLE jobs (
     partition_id   INTEGER NOT NULL REFERENCES partitions (id) ON DELETE CASCADE,
     type           TEXT NOT NULL,
     subject_type   TEXT NOT NULL,
-    subject_id     INTEGER NOT NULL,
+    subject_id     TEXT NOT NULL,
     payload        BLOB,
     attempts           INTEGER NOT NULL DEFAULT 0,
     last_failed_at     TEXT,
@@ -263,7 +183,7 @@ CREATE TABLE failed_jobs (
     partition_id       INTEGER NOT NULL,
     type               TEXT NOT NULL,
     subject_type       TEXT NOT NULL,
-    subject_id         INTEGER NOT NULL,
+    subject_id         TEXT NOT NULL,
     payload            BLOB,
     attempts           INTEGER NOT NULL,
     last_failed_at     TEXT,
@@ -277,29 +197,6 @@ CREATE TABLE failed_jobs (
 );
 
 CREATE INDEX failed_jobs_by_type ON failed_jobs (type, failed_at DESC);
-
--- The periodic work of mnemonic, one row for each kind.
---
--- A schedule belongs to no partition: the work it runs reads every partition
--- the store holds, so it sits beside the queue with the jobs that were
--- abandoned and the partitions themselves.
---
--- The row is the schedule and the claim on it is the lock. A tick that arrives
--- while a run is in flight finds the row claimed and passes, and the run that
--- finishes asks for the next tick after the moment it finished, so the ticks
--- that went by while it ran are dropped rather than made up.
-CREATE TABLE schedules (
-    name        TEXT PRIMARY KEY,
-    run_after   TEXT NOT NULL,
-    claimed_by  INTEGER REFERENCES claimants (id),
-    claimed_at  TEXT,
-    attempts    INTEGER NOT NULL DEFAULT 0,
-    last_run_at TEXT,
-    last_error  TEXT NOT NULL DEFAULT ''
-);
-
--- The claim reads the schedules that are due and that nobody holds.
-CREATE INDEX schedules_due ON schedules (run_after) WHERE claimed_by IS NULL;
 
 -- An entity is a thing that a fact is about. It is global to its partition, so
 -- two scopes that name one thing link to one row and a search over the graph
@@ -400,7 +297,7 @@ CREATE INDEX entity_cooccurrences_higher ON entity_cooccurrences (higher);
 CREATE TABLE facts (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     partition_id      INTEGER NOT NULL REFERENCES partitions (id) ON DELETE CASCADE,
-    scope_id          INTEGER REFERENCES scopes (id) ON DELETE SET NULL,
+    scope_id          TEXT,
     chunk_id          INTEGER REFERENCES chunks (id) ON DELETE CASCADE,
     text              TEXT NOT NULL,
     class             TEXT NOT NULL,
@@ -545,7 +442,7 @@ END;
 CREATE TABLE observations (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     partition_id    INTEGER NOT NULL REFERENCES partitions (id) ON DELETE CASCADE,
-    scope_id        INTEGER REFERENCES scopes (id) ON DELETE SET NULL,
+    scope_id        TEXT,
     text            TEXT NOT NULL,
     class           TEXT NOT NULL,
     scope_tag_key   TEXT NOT NULL,
@@ -766,7 +663,7 @@ CREATE VIRTUAL TABLE memory_fts_vocab USING fts5vocab(memory_fts, 'col');
 -- only inside the transaction of a run.
 CREATE TABLE pending_extraction (
     chunk_id   INTEGER NOT NULL REFERENCES chunks (id) ON DELETE CASCADE,
-    scope_id   INTEGER NOT NULL REFERENCES scopes (id) ON DELETE CASCADE,
+    scope_id   TEXT NOT NULL,
     created_at TEXT NOT NULL,
     job_id     INTEGER REFERENCES jobs (id) ON DELETE SET NULL,
     batch_key  TEXT,
@@ -818,7 +715,7 @@ CREATE INDEX extraction_conflict_planned ON extraction_conflict (batch_key)
 CREATE TABLE consolidation_runs (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     partition_id INTEGER NOT NULL REFERENCES partitions (id) ON DELETE CASCADE,
-    scope_id     INTEGER REFERENCES scopes (id) ON DELETE CASCADE,
+    scope_id     TEXT,
     scope_tag_key   TEXT NOT NULL DEFAULT '',
     scope_tag_value TEXT NOT NULL DEFAULT '',
     class        TEXT NOT NULL DEFAULT '',
@@ -922,7 +819,6 @@ DROP TRIGGER entities_fts_delete;
 DROP TRIGGER entities_fts_insert;
 DROP TABLE entities_fts;
 DROP TABLE entities;
-DROP TABLE schedules;
 DROP TABLE failed_jobs;
 DROP TRIGGER chunks_jobs_delete;
 DROP TABLE jobs;
@@ -932,9 +828,4 @@ DROP TABLE embeddings;
 DROP TABLE chunks;
 DROP TABLE document_tags;
 DROP TABLE documents;
-DROP TRIGGER scopes_fts_update;
-DROP TRIGGER scopes_fts_delete;
-DROP TRIGGER scopes_fts_insert;
-DROP TABLE scopes_fts;
-DROP TABLE scopes;
 DROP TABLE partitions;

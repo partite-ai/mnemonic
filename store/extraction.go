@@ -85,7 +85,7 @@ type ExtractionPlanner interface {
 	// subject is the first chunk of the batch. Its payload is the JSON object
 	// {"chunks": [...], "scopes": [...]}: the ids of the chunks in the order
 	// they were said, and the ids of the scopes in ascending order.
-	PlanExtraction(ctx context.Context, p ExtractionPlan) (int, error)
+	PlanExtraction(ctx context.Context, p ExtractionPlan, scopes []Scope) (int, error)
 
 	// PlanMerges packs the conflicts that are ready to decide into merge
 	// calls, writes the job that makes each call, and holds the conflicts of
@@ -106,5 +106,5 @@ type ExtractionPlanner interface {
 	// subject is the chunk of its first conflict. Its payload is the JSON
 	// object {"scope": id, "conflicts": [{"fact": id, "chunk": id}, ...]}, with
 	// the conflicts in the order they were read.
-	PlanMerges(ctx context.Context) (int, error)
+	PlanMerges(ctx context.Context, scopes []Scope) (int, error)
 }

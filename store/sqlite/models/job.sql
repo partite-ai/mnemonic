@@ -60,8 +60,13 @@ RETURNING *;
 -- name: ReleaseClaimsOf
 UPDATE jobs SET claimed_by = NULL WHERE claimed_by = :claimant_id;
 
--- name: ReleaseClaimsNotOf
-UPDATE jobs SET claimed_by = NULL WHERE claimed_by IS NOT NULL AND claimed_by != :claimant_id;
+-- name: ReleaseAllClaims
+-- Frees every claim the store holds, whichever claimant took it.
+UPDATE jobs SET claimed_by = NULL WHERE claimed_by IS NOT NULL
+RETURNING *;
+
+-- name: SelectClaimedJobs
+SELECT * FROM jobs WHERE claimed_by IS NOT NULL ORDER BY id;
 
 -- name: DeleteClaimedJob
 DELETE FROM jobs WHERE id = :job_id AND claimed_by = :claimant_id
