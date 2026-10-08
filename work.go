@@ -442,6 +442,18 @@ func (q *workQueue) takeWork(ctx context.Context, n int, f WorkFilter) ([]WorkIt
 		return nil, err
 	}
 	jobs, err := claim.Claim(ctx, f.toStore(), n)
+	if errors.Is(err, store.ErrClaimLost) {
+		// The store forgot this claimant, as a PostgreSQL store does when the
+		// connection that held its lock closes. Open another and claim again.
+		// Work the old claimant handed out is back in the queue, and its writes
+		// fail with ErrClaimLost.
+		q.claim = nil
+		claim.Close(ctx)
+		if claim, err = q.claimant(ctx); err != nil {
+			return nil, err
+		}
+		jobs, err = claim.Claim(ctx, f.toStore(), n)
+	}
 	if err != nil {
 		return nil, translate(err)
 	}

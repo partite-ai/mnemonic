@@ -222,6 +222,25 @@ func stopped(t *testing.T, c store.Claimant) {
 	held.release(t.Context())
 }
 
+// A claimant that a sweep forgot takes no more work. Its identity names a row
+// that is no longer there, so it says the claim is lost.
+func TestAClaimantThatIsGoneTakesNoWork(t *testing.T) {
+	s := open(t)
+	queued(t, s)
+
+	gone, _ := s.Claimant(t.Context())
+	defer gone.Close(t.Context())
+	stopped(t, gone)
+	live, _ := s.Claimant(t.Context())
+	defer live.Close(t.Context())
+	claim(t, live, 0)
+	claim(t, live, 10)
+
+	if _, err := gone.Claim(t.Context(), store.ClaimFilter{}, 10); !errors.Is(err, store.ErrClaimLost) {
+		t.Errorf("Claim() = %v, want ErrClaimLost", err)
+	}
+}
+
 func TestWorkOfAClaimantThatIsGoneIsNotKept(t *testing.T) {
 	s := open(t)
 	queued(t, s)

@@ -29,6 +29,9 @@ type fakeClaimant struct {
 	retryErr  error
 	notBefore time.Time
 
+	// lost makes every claim fail as the claim of a claimant the store forgot.
+	lost bool
+
 	// total is how many jobs the claimant hands out, and drained closes once
 	// each of them has been answered.
 	total   int
@@ -53,6 +56,9 @@ func (c *fakeClaimant) Claim(_ context.Context, _ store.ClaimFilter, n int) ([]s
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.asks = append(c.asks, n)
+	if c.lost {
+		return nil, store.ErrClaimLost
+	}
 	if len(c.waiting) == 0 {
 		return nil, nil
 	}
@@ -193,6 +199,46 @@ func TestTakeWorkReportsAClaimantItCannotOpen(t *testing.T) {
 
 	if _, err := e.TakeWork(t.Context(), 1, WorkFilter{}); !errors.Is(err, want) {
 		t.Errorf("TakeWork() = %v, want %v", err, want)
+	}
+}
+
+// claimantsStore opens the claimants it holds, one after another.
+type claimantsStore struct {
+	*fakeStore
+	claimants []*fakeClaimant
+}
+
+func (s *claimantsStore) Claimant(context.Context) (store.Claimant, error) {
+	c := s.claimants[0]
+	s.claimants = s.claimants[1:]
+	return c, nil
+}
+
+// A claimant the store forgot is closed, and the engine opens another and
+// takes the work through it.
+func TestTakeWorkOpensAnotherClaimantWhenTheClaimIsLost(t *testing.T) {
+	gone := &fakeClaimant{lost: true}
+	next := newClaimant(waiting(2)...)
+	s := &claimantsStore{fakeStore: &fakeStore{tx: &fakeTx{}}, claimants: []*fakeClaimant{gone, next}}
+
+	e, err := New(s, WithModelProvider(model.SingleModel(silentModel{})))
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
+	defer e.Close(false)
+
+	items, err := e.TakeWork(t.Context(), 10, WorkFilter{})
+	if err != nil {
+		t.Fatalf("TakeWork() = %v", err)
+	}
+	if len(items) != 2 {
+		t.Errorf("took %d pieces of work, want 2", len(items))
+	}
+	if _, _, closed := gone.state(); !closed {
+		t.Error("the claimant the store forgot was left open")
+	}
+	for _, item := range items {
+		item.Release(t.Context())
 	}
 }
 

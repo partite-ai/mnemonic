@@ -113,9 +113,16 @@ func (c *claimant) holds(ctx context.Context, conn *conn) error {
 }
 
 // Claim takes the jobs in one transaction, so a failed claim takes nothing.
+//
+// It returns [store.ErrClaimLost] once this claimant is gone. A sweep forgets a
+// claimant whose lock connection closed, as it does when the database restarts,
+// and a claim under that identity would name a row that is no longer there.
 func (c *claimant) Claim(ctx context.Context, f store.ClaimFilter, n int) ([]store.Job, error) {
 	var jobs []store.Job
 	err := c.store.write(ctx, func(ctx context.Context, conn *conn) error {
+		if err := c.holds(ctx, conn); err != nil {
+			return err
+		}
 		var err error
 		if jobs, err = claimJobs(ctx, conn, c.id, stamp(time.Now()), f, n); err != nil {
 			return err

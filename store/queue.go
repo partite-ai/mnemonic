@@ -252,6 +252,10 @@ type Claimant interface {
 	//
 	// It takes them in one transaction, so a failed claim takes nothing.
 	//
+	// It returns [ErrClaimLost] when the store has forgotten this claimant. The
+	// claimant takes no more work, so the application closes it and opens
+	// another.
+	//
 	// The jobs it returns may run on as many goroutines as the application
 	// chooses, and each completes independently.
 	Claim(ctx context.Context, f ClaimFilter, n int) ([]Job, error)
