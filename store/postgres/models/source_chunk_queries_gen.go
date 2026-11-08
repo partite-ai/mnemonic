@@ -145,7 +145,7 @@ func (q *generatedSourceChunkQueries) SelectRecentChunkCosts(ctx context.Context
 
 }
 
-func (q *generatedSourceChunkQueries) SelectSourceChunks(ctx context.Context, chunkIDs IDs) ([]*SourceChunk, error) {
+func (q *generatedSourceChunkQueries) SelectSourceChunks(ctx context.Context, partitionID int64, chunkIDs IDs) ([]*SourceChunk, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -165,7 +165,9 @@ func (q *generatedSourceChunkQueries) SelectSourceChunks(ctx context.Context, ch
 	sqlText__ += "WHERE c.id = ANY( "
 	sqlText__ += vars__.CreatePlaceholder("chunk_ids", chunkIDs)
 	sqlText__ += " "
-	sqlText__ += ") "
+	sqlText__ += ") AND d.partition_id = "
+	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
+	sqlText__ += " "
 	sqlText__ += "ORDER BY d.sequence, d.id, c.idx; "
 
 	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
@@ -255,7 +257,7 @@ func (q *generatedSourceChunkQueries) SelectSourceChunks(ctx context.Context, ch
 
 }
 
-func (q *generatedSourceChunkQueries) SelectSourceChunksAfter(ctx context.Context, chunkID int64, limit int64) ([]*SourceChunk, error) {
+func (q *generatedSourceChunkQueries) SelectSourceChunksAfter(ctx context.Context, partitionID int64, chunkID int64, limit int64) ([]*SourceChunk, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -273,6 +275,9 @@ func (q *generatedSourceChunkQueries) SelectSourceChunksAfter(ctx context.Contex
 	sqlText__ += "FROM chunks c JOIN documents d ON d.id = c.document_id "
 	sqlText__ += "WHERE c.id = "
 	sqlText__ += vars__.CreatePlaceholder("chunk_id", chunkID)
+	sqlText__ += " "
+	sqlText__ += "AND d.partition_id = "
+	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
 	sqlText__ += " "
 	sqlText__ += ") "
 	sqlText__ += "SELECT c.id AS id, c.document_id AS document_id, c.idx AS idx, c.text AS text, "
@@ -380,7 +385,7 @@ func (q *generatedSourceChunkQueries) SelectSourceChunksAfter(ctx context.Contex
 
 }
 
-func (q *generatedSourceChunkQueries) SelectSourceChunksBefore(ctx context.Context, chunkID int64, limit int64) ([]*SourceChunk, error) {
+func (q *generatedSourceChunkQueries) SelectSourceChunksBefore(ctx context.Context, partitionID int64, chunkID int64, limit int64) ([]*SourceChunk, error) {
 	var sqlText__ string
 	vars__ := q.db.CreateVariablesScope()
 	var queryBuildErrs__ []error
@@ -398,6 +403,9 @@ func (q *generatedSourceChunkQueries) SelectSourceChunksBefore(ctx context.Conte
 	sqlText__ += "FROM chunks c JOIN documents d ON d.id = c.document_id "
 	sqlText__ += "WHERE c.id = "
 	sqlText__ += vars__.CreatePlaceholder("chunk_id", chunkID)
+	sqlText__ += " "
+	sqlText__ += "AND d.partition_id = "
+	sqlText__ += vars__.CreatePlaceholder("partition_id", partitionID)
 	sqlText__ += " "
 	sqlText__ += ") "
 	sqlText__ += "SELECT c.id AS id, c.document_id AS document_id, c.idx AS idx, c.text AS text, "

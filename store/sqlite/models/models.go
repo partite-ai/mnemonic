@@ -695,9 +695,9 @@ type SourceChunk struct {
 
 type sourceChunkQueries interface {
 	SelectRecentChunkCosts(ctx context.Context, partitionID int64, conversation string, turns int64, filter ChunkFilter) ([]*ChunkCost, error)
-	SelectSourceChunksBefore(ctx context.Context, chunkID, limit int64) ([]*SourceChunk, error)
-	SelectSourceChunksAfter(ctx context.Context, chunkID, limit int64) ([]*SourceChunk, error)
-	SelectSourceChunks(ctx context.Context, chunkIDs modelg.InValues) ([]*SourceChunk, error)
+	SelectSourceChunksBefore(ctx context.Context, partitionID, chunkID, limit int64) ([]*SourceChunk, error)
+	SelectSourceChunksAfter(ctx context.Context, partitionID, chunkID, limit int64) ([]*SourceChunk, error)
+	SelectSourceChunks(ctx context.Context, partitionID int64, chunkIDs modelg.InValues) ([]*SourceChunk, error)
 }
 
 type documentQueries interface {

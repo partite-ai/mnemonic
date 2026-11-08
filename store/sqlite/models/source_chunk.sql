@@ -24,7 +24,7 @@ WITH here AS (
     SELECT c.idx AS idx, c.document_id AS document_id, d.partition_id AS partition_id,
            d.conversation AS conversation, d.sequence AS sequence
     FROM chunks c JOIN documents d ON d.id = c.document_id
-    WHERE c.id = :chunk_id
+    WHERE c.id = :chunk_id AND d.partition_id = :partition_id
 )
 SELECT c.id AS id, c.document_id AS document_id, c.idx AS idx, c.text AS text,
        c.tokens AS tokens, d.sequence AS sequence, d.said_at AS said_at,
@@ -48,7 +48,7 @@ WITH here AS (
     SELECT c.idx AS idx, c.document_id AS document_id, d.partition_id AS partition_id,
            d.conversation AS conversation, d.sequence AS sequence
     FROM chunks c JOIN documents d ON d.id = c.document_id
-    WHERE c.id = :chunk_id
+    WHERE c.id = :chunk_id AND d.partition_id = :partition_id
 )
 SELECT c.id AS id, c.document_id AS document_id, c.idx AS idx, c.text AS text,
        c.tokens AS tokens, d.sequence AS sequence, d.said_at AS said_at,
@@ -73,5 +73,5 @@ SELECT c.id AS id, c.document_id AS document_id, c.idx AS idx, c.text AS text,
        d.speaker_name AS speaker_name, d.speaker_role AS speaker_role
 FROM chunks c
 JOIN documents d ON d.id = c.document_id
-WHERE c.id IN (:chunk_ids!)
+WHERE c.id IN (:chunk_ids!) AND d.partition_id = :partition_id
 ORDER BY d.sequence, d.id, c.idx;

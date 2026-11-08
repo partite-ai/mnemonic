@@ -17,7 +17,11 @@ func (c *conn) precedingChunks(ctx context.Context, id store.ChunkID, limit int)
 	if limit < 1 {
 		return nil, nil
 	}
-	rows, err := c.q.sourceChunk.SelectSourceChunksBefore(ctx, int64(id), int64(limit))
+	pid, err := c.partitionID(ctx)
+	if err != nil || pid == 0 {
+		return nil, err
+	}
+	rows, err := c.q.sourceChunk.SelectSourceChunksBefore(ctx, pid, int64(id), int64(limit))
 	if err != nil {
 		return nil, fmt.Errorf("read the chunks before a chunk: %w", err)
 	}
@@ -30,7 +34,11 @@ func (c *conn) followingChunks(ctx context.Context, id store.ChunkID, limit int)
 	if limit < 1 {
 		return nil, nil
 	}
-	rows, err := c.q.sourceChunk.SelectSourceChunksAfter(ctx, int64(id), int64(limit))
+	pid, err := c.partitionID(ctx)
+	if err != nil || pid == 0 {
+		return nil, err
+	}
+	rows, err := c.q.sourceChunk.SelectSourceChunksAfter(ctx, pid, int64(id), int64(limit))
 	if err != nil {
 		return nil, fmt.Errorf("read the chunks after a chunk: %w", err)
 	}
@@ -42,7 +50,11 @@ func (c *conn) sourceChunks(ctx context.Context, ids []store.ChunkID) ([]store.S
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := c.q.sourceChunk.SelectSourceChunks(ctx, inValues(ids))
+	pid, err := c.partitionID(ctx)
+	if err != nil || pid == 0 {
+		return nil, err
+	}
+	rows, err := c.q.sourceChunk.SelectSourceChunks(ctx, pid, inValues(ids))
 	if err != nil {
 		return nil, fmt.Errorf("read the chunks of a batch: %w", err)
 	}

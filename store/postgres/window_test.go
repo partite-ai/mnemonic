@@ -204,3 +204,51 @@ func TestSourceChunksBeforeReadADocumentThatNamesNoSpeaker(t *testing.T) {
 		t.Errorf("speaker = %v, want none", got[0].Speaker)
 	}
 }
+
+// A chunk read names chunks by identity, and the identities are unique across
+// every partition. A read in one partition must leave out the chunks of
+// another, whether or not that partition exists.
+func TestSourceChunksLeaveOutAnotherPartition(t *testing.T) {
+	s := open(t)
+	chunks := turnChunks(t, s, []string{"a", "b", "c"}, []string{"first", "second", "third"})
+	if err := s.Write(t.Context(), "other", func(ctx context.Context, tx store.WriteTx) error {
+		id, err := tx.PutDocument(ctx, store.DocumentInput{Conversation: "chat", Sequence: 1, Time: time.Now()})
+		if err != nil {
+			return err
+		}
+		return tx.PutChunks(ctx, id, nil, func(yield func(store.ChunkInput) bool) {
+			yield(store.ChunkInput{Text: "of the other partition", Tokens: 4})
+		})
+	}); err != nil {
+		t.Fatalf("write the other partition: %v", err)
+	}
+
+	for _, p := range []store.Partition{"other", "missing"} {
+		if err := s.Read(t.Context(), p, func(ctx context.Context, tx store.ReadTx) error {
+			named, err := tx.SourceChunks(ctx, []store.ChunkID{chunks[0].ID, chunks[1].ID})
+			if err != nil {
+				return err
+			}
+			if len(named) != 0 {
+				t.Errorf("SourceChunks() in %q returned %d chunks of tenant, want none", p, len(named))
+			}
+			before, err := tx.SourceChunksBefore(ctx, chunks[2].ID, 10)
+			if err != nil {
+				return err
+			}
+			if len(before) != 0 {
+				t.Errorf("SourceChunksBefore() in %q returned %d chunks of tenant, want none", p, len(before))
+			}
+			after, err := tx.SourceChunksAfter(ctx, chunks[0].ID, 10)
+			if err != nil {
+				return err
+			}
+			if len(after) != 0 {
+				t.Errorf("SourceChunksAfter() in %q returned %d chunks of tenant, want none", p, len(after))
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read in %q: %v", p, err)
+		}
+	}
+}
