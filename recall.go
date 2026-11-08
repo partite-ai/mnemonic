@@ -3,6 +3,7 @@ package mnemonic
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/partite-ai/optional"
@@ -34,6 +35,22 @@ type TagMatch struct {
 // MatchTag returns a match for one key and the values given.
 func MatchTag(key string, values ...string) TagMatch {
 	return TagMatch{Key: key, Values: values}
+}
+
+// TagsMatch reports whether a record with tags passes matches as the Tags of
+// a recall narrow it: the record has every key of matches, each with one of
+// that match's values. Empty matches pass every record.
+//
+// An observation holds only its scope tag, so its tags are that one tag.
+func TagsMatch(tags []Tag, matches []TagMatch) bool {
+	for _, match := range matches {
+		if !slices.ContainsFunc(tags, func(tag Tag) bool {
+			return tag.Key == match.Key && slices.Contains(match.Values, tag.Value)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // RecallQuery states what a recall looks for.
