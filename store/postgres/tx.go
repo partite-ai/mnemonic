@@ -440,6 +440,10 @@ func (t *writeTx) Embeddings(ctx context.Context, f store.EmbeddingFormat, refs 
 	return t.conn.embeddings(ctx, f, refs)
 }
 
+func (t *systemTx) WaitingPartitions(ctx context.Context, types []store.JobType, now time.Time, after int64, limit int) ([]store.WaitingPartition, error) {
+	return t.conn.waitingPartitions(ctx, types, now, after, limit)
+}
+
 func (t *systemTx) RecordsWithoutEmbedding(ctx context.Context, kind store.RecordType, f store.EmbeddingFormat, after int64, limit int) ([]store.RecordText, error) {
 	return t.conn.recordsWithoutEmbedding(ctx, kind, f, after, limit)
 }

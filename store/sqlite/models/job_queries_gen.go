@@ -1392,3 +1392,96 @@ func (q *generatedJobQueries) SelectJob(ctx context.Context, jobID int64) (*Job,
 	return &result__, sql.ErrNoRows
 
 }
+
+func (q *generatedJobQueries) SelectWaitingPartitions(ctx context.Context, after int64, now time.Time, types modelg.InValues, limit int) ([]*Partition, error) {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "SELECT p.* FROM partitions p "
+	sqlText__ += "WHERE p.id > "
+	sqlText__ += vars__.CreatePlaceholder("after", after)
+	sqlText__ += " "
+	sqlText__ += "AND EXISTS ( "
+	sqlText__ += "SELECT 1 FROM jobs j "
+	sqlText__ += "WHERE j.partition_id = p.id "
+	sqlText__ += "AND j.claimed_by IS NULL "
+	sqlText__ += "AND j.run_after <= "
+	sqlText__ += vars__.CreatePlaceholder("now", now)
+	sqlText__ += " "
+	if types.HasValues() {
+		sqlText__ += "AND j.type IN ( "
+		sqlText__ += collectErr__(types.SQLText(&modelg.SQLTexterContext{Context: ctx, Vars: vars__, Mode: ""})) + " "
+		sqlText__ += ") "
+	}
+	sqlText__ += ") "
+	sqlText__ += "ORDER BY p.id "
+	sqlText__ += "LIMIT "
+	sqlText__ += vars__.CreatePlaceholder("limit", limit)
+	sqlText__ += " "
+	sqlText__ += "; "
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return nil, buildErr
+	}
+
+	var allRows__ []*Partition
+
+	rowItr__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
+
+	var targets__ []any
+	for row__, err__ := range rowItr__ {
+		if err__ != nil {
+			return nil, err__
+		}
+
+		cols__, err__ := row__.Columns()
+		if err__ != nil {
+			return nil, err__
+		}
+		if targets__ == nil {
+			targets__ = make([]any, len(cols__))
+		}
+
+		var result__ Partition
+
+		for i__, colName__ := range cols__ {
+			switch colName__ {
+
+			case "id":
+				targets__[i__] = &result__.ID
+
+			case "key":
+				targets__[i__] = &result__.Key
+
+			default:
+				if !strings.HasPrefix(colName__, "$$") {
+					return nil, fmt.Errorf("unexpected column %s", colName__)
+				}
+				contextVarTarget__ := modelg.ContextVarsFromContext(ctx).GetScanTarget(colName__[2:])
+				if contextVarTarget__ == nil {
+					var dummy any
+					contextVarTarget__ = &dummy
+				}
+				targets__[i__] = contextVarTarget__
+			}
+		}
+
+		if err := row__.Scan(targets__...); err != nil {
+			return nil, err
+		}
+
+		allRows__ = append(allRows__, &result__)
+
+	}
+
+	return allRows__, nil
+
+}

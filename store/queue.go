@@ -236,6 +236,15 @@ type ClaimFilter struct {
 	Partitions []Partition
 }
 
+// A WaitingPartition is a partition that has a job ready to be claimed.
+type WaitingPartition struct {
+	Partition Partition
+
+	// Position orders the partitions. A partition has one position for as
+	// long as it exists.
+	Position int64
+}
+
 // A Claimant owns a set of claims.
 //
 // A store releases the claims of a claimant that closes. How it frees the

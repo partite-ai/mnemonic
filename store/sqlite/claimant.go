@@ -89,6 +89,23 @@ func claimJobs(ctx context.Context, conn *conn, claimant int64, now time.Time, f
 	return jobsFrom(ctx, conn, rows)
 }
 
+// waitingPartitions returns the partitions that have work ready to be claimed.
+func (c *conn) waitingPartitions(ctx context.Context, types []store.JobType, now time.Time, after int64, limit int) ([]store.WaitingPartition, error) {
+	var names modelg.InValues
+	for _, t := range types {
+		names = append(names, string(t))
+	}
+	rows, err := c.q.job.SelectWaitingPartitions(ctx, after, stamp(now), names, limit)
+	if err != nil {
+		return nil, fmt.Errorf("read the partitions with work waiting: %w", err)
+	}
+	out := make([]store.WaitingPartition, len(rows))
+	for i, r := range rows {
+		out[i] = store.WaitingPartition{Partition: store.Partition(r.Key), Position: r.ID}
+	}
+	return out, nil
+}
+
 // jobsFrom turns job rows into what a caller reads, each with its partition
 // key.
 func jobsFrom(ctx context.Context, conn *conn, rows []*models.Job) ([]store.Job, error) {

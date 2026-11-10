@@ -70,6 +70,25 @@ WITH claimed AS (
 )
 SELECT * FROM claimed ORDER BY id;
 
+-- name: SelectWaitingPartitions
+-- The partitions after one that have a job which is due and not claimed, in the
+-- order of their identity. Each partition is looked up through the index of the
+-- jobs of a partition, and the lookup stops at the first job that is ready, so
+-- a partition with a long queue costs no more than one with a short queue.
+SELECT p.* FROM partitions p
+WHERE p.id > :after
+  AND EXISTS (
+    SELECT 1 FROM jobs j
+    WHERE j.partition_id = p.id
+      AND j.claimed_by IS NULL
+      AND j.run_after <= :now
+      --when :types.HasValues
+      AND j.type = ANY(:types)
+      --endwhen
+  )
+ORDER BY p.id
+LIMIT :limit;
+
 -- name: ReleaseClaimsOf
 UPDATE jobs SET claimed_by = NULL WHERE claimed_by = :claimant_id;
 

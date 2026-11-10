@@ -736,6 +736,7 @@ type jobQueries interface {
 	InsertUniqueJob(ctx context.Context, partitionID int64, type_, subjectType, subjectID string,
 		payload []byte, runAfter, createdAt time.Time, uniqueKey string) (*Job, error)
 	ClaimJobs(ctx context.Context, claimantID int64, now time.Time, types, partitions modelg.InValues, limit int) ([]*Job, error)
+	SelectWaitingPartitions(ctx context.Context, after int64, now time.Time, types modelg.InValues, limit int) ([]*Partition, error)
 	ReleaseClaimsOf(ctx context.Context, claimantID int64) error
 	ReleaseAllClaims(ctx context.Context) ([]*Job, error)
 	SelectClaimedJobs(ctx context.Context) ([]*Job, error)

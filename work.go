@@ -417,6 +417,53 @@ func (e *Engine) TakeWork(ctx context.Context, n int, f WorkFilter) ([]WorkItem,
 	return e.queue.takeWork(ctx, n, f)
 }
 
+// A WaitingPartition is a partition that has work ready to be taken.
+type WaitingPartition struct {
+	Partition Partition
+
+	// Position orders the partitions. A partition has one position for as
+	// long as it exists.
+	Position int64
+}
+
+// WaitingPartitions returns up to limit partitions that have work of the kinds
+// in types ready to be taken, in the order of their position, after the
+// position given. An empty types means every kind this engine can run. Work of
+// a kind it cannot run is never returned.
+//
+// An application uses it to choose which partitions to take work from, by
+// passing them in [WorkFilter.Partitions], for example to share its workers
+// fairly between groups of partitions. A loop that passes back the last
+// position it read, and starts again from zero when a list comes back short,
+// goes round every partition in turn.
+//
+// Another process can take the work before the caller does, so a partition in
+// the list may have none left.
+func (e *Engine) WaitingPartitions(ctx context.Context, types []WorkType, after int64, limit int) ([]WaitingPartition, error) {
+	var kinds []store.JobType
+	for _, t := range e.queue.runnable() {
+		if len(types) == 0 || slices.Contains(types, t) {
+			kinds = append(kinds, store.JobType(t))
+		}
+	}
+	if len(kinds) == 0 {
+		return nil, nil
+	}
+	var out []WaitingPartition
+	err := e.store.ReadSystem(ctx, func(ctx context.Context, tx store.SystemReadTx) error {
+		waiting, err := tx.WaitingPartitions(ctx, kinds, time.Now(), after, limit)
+		if err != nil {
+			return err
+		}
+		out = make([]WaitingPartition, len(waiting))
+		for i, w := range waiting {
+			out[i] = WaitingPartition{Partition: Partition(w.Partition), Position: w.Position}
+		}
+		return nil
+	})
+	return out, translate(err)
+}
+
 func (q *workQueue) takeWork(ctx context.Context, n int, f WorkFilter) ([]WorkItem, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()

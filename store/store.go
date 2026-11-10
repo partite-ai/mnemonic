@@ -13,6 +13,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/partite-ai/mnemonic/page"
 )
@@ -140,6 +141,15 @@ type SystemReadTx interface {
 	// an embedding, so every one of them that lacks the format is returned,
 	// including one written while the store had no embedder at all.
 	RecordsWithoutEmbedding(ctx context.Context, kind RecordType, f EmbeddingFormat, after int64, limit int) ([]RecordText, error)
+
+	// WaitingPartitions returns up to limit partitions that have a job of one
+	// of the types that is due by now and not claimed. An empty types means
+	// every type.
+	//
+	// It returns the partitions whose position is above after, in the order of
+	// their position. The cost of reading a partition does not grow with the
+	// number of jobs it has.
+	WaitingPartitions(ctx context.Context, types []JobType, now time.Time, after int64, limit int) ([]WaitingPartition, error)
 }
 
 // A SystemWriteTx reads and writes those records. Every write it carries

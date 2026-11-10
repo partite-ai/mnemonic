@@ -171,6 +171,19 @@ func claimJobs(ctx context.Context, conn *conn, claimant int64, now time.Time, f
 	return out, nil
 }
 
+// waitingPartitions returns the partitions that have work ready to be claimed.
+func (c *conn) waitingPartitions(ctx context.Context, types []store.JobType, now time.Time, after int64, limit int) ([]store.WaitingPartition, error) {
+	rows, err := c.q.job.SelectWaitingPartitions(ctx, after, stamp(now), inStrings(types), limit)
+	if err != nil {
+		return nil, fmt.Errorf("read the partitions with work waiting: %w", err)
+	}
+	out := make([]store.WaitingPartition, len(rows))
+	for i, r := range rows {
+		out[i] = store.WaitingPartition{Partition: store.Partition(r.Key), Position: r.ID}
+	}
+	return out, nil
+}
+
 // partitionKeys returns the key of the partition of each job. A job names its
 // partition by key, and the row holds an identity.
 func partitionKeys(ctx context.Context, c *conn, rows []*models.Job) (map[int64]store.Partition, error) {
