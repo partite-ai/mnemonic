@@ -29,3 +29,14 @@ DELETE FROM failed_jobs WHERE partition_id = :partition_id;
 -- name: DeleteObservationArchiveOfPartition
 -- The archive holds no foreign key, for the same reason.
 DELETE FROM observation_archive WHERE partition_id = :partition_id;
+
+-- name: SelectRecordCounts
+-- Counts the records of each partition: its active facts, its observations,
+-- and the chunks of its documents.
+SELECT p.key AS key,
+  (SELECT COUNT(*) FROM facts f WHERE f.partition_id = p.id AND f.state = 'active')
+  + (SELECT COUNT(*) FROM observations o WHERE o.partition_id = p.id)
+  + (SELECT COUNT(*) FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.partition_id = p.id)
+  AS records
+FROM partitions p
+ORDER BY p.id;

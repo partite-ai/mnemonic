@@ -150,6 +150,10 @@ type SystemReadTx interface {
 	// their position. The cost of reading a partition does not grow with the
 	// number of jobs it has.
 	WaitingPartitions(ctx context.Context, types []JobType, now time.Time, after int64, limit int) ([]WaitingPartition, error)
+
+	// RecordCounts returns how many records each partition has. A merged
+	// fact and an archived observation are not counted.
+	RecordCounts(ctx context.Context) ([]RecordCount, error)
 }
 
 // A SystemWriteTx reads and writes those records. Every write it carries

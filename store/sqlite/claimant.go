@@ -132,6 +132,18 @@ func jobsFrom(ctx context.Context, conn *conn, rows []*models.Job) ([]store.Job,
 	return out, nil
 }
 
+func (c *conn) recordCounts(ctx context.Context) ([]store.RecordCount, error) {
+	rows, err := c.q.partition.SelectRecordCounts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("count the records of the partitions: %w", err)
+	}
+	out := make([]store.RecordCount, len(rows))
+	for i, r := range rows {
+		out[i] = store.RecordCount{Partition: store.Partition(r.Key), Records: r.Records}
+	}
+	return out, nil
+}
+
 // partitionKeys returns the key of the partition of each job. A job names its
 // partition by key, and the row holds an identity.
 func partitionKeys(ctx context.Context, c *conn, rows []*models.Job) (map[int64]store.Partition, error) {

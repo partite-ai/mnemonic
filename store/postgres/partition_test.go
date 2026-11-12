@@ -188,3 +188,40 @@ func TestTheFirstWriteWritesThePartition(t *testing.T) {
 		t.Errorf("%d facts of no scope, want the one that was written", got)
 	}
 }
+
+// A partition's records are its active facts, its observations and its
+// chunks. A merged fact is not counted, and neither is a partition's record in
+// another.
+func TestRecordCountsCountEachPartition(t *testing.T) {
+	s := open(t)
+	e := newBareEngine(t, s)
+	ctx := t.Context()
+
+	if _, err := e.Ingest(ctx, "a", mnemonic.DocumentInput{}, strings.NewReader("a turn")); err != nil {
+		t.Fatalf("Ingest() = %v", err)
+	}
+	kept := factIn(t, s, "a", "Bob ships on Friday")
+	merged := factIn(t, s, "a", "Bob ships Friday")
+	if err := s.Write(ctx, "a", func(ctx context.Context, tx store.WriteTx) error {
+		return tx.MarkMerged(ctx, []store.FactMerge{{Fact: merged, Into: kept}})
+	}); err != nil {
+		t.Fatalf("MarkMerged() = %v", err)
+	}
+	fact := factIn(t, s, "b", "Ann leads the team")
+	observationIn(t, s, "b", "team", "Ann leads the team", []store.FactID{fact})
+
+	counts, err := e.RecordCounts(ctx)
+	if err != nil {
+		t.Fatalf("RecordCounts() = %v", err)
+	}
+	got := map[mnemonic.Partition]int64{}
+	for _, c := range counts {
+		got[c.Partition] = c.Records
+	}
+	if got["a"] != 2 {
+		t.Errorf("partition a has %d records, want its chunk and the fact that was not merged", got["a"])
+	}
+	if got["b"] != 2 {
+		t.Errorf("partition b has %d records, want its fact and its observation", got["b"])
+	}
+}

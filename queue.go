@@ -168,6 +168,32 @@ func (e *Engine) DeletePartition(ctx context.Context, p Partition) error {
 	}))
 }
 
+// A RecordCount is how many records one partition has: its active facts, its
+// observations, and the chunks of its documents.
+type RecordCount struct {
+	Partition Partition
+	Records   int64
+}
+
+// RecordCounts returns how many records each partition has. A fact merged
+// into another and an archived observation are not counted. An application
+// uses it to meter what each tenant stores.
+func (e *Engine) RecordCounts(ctx context.Context) ([]RecordCount, error) {
+	var out []RecordCount
+	err := e.store.ReadSystem(ctx, func(ctx context.Context, tx store.SystemReadTx) error {
+		counts, err := tx.RecordCounts(ctx)
+		if err != nil {
+			return err
+		}
+		out = make([]RecordCount, len(counts))
+		for i, c := range counts {
+			out[i] = RecordCount{Partition: Partition(c.Partition), Records: c.Records}
+		}
+		return nil
+	})
+	return out, translate(err)
+}
+
 // toStore turns a search into what the store reads.
 func (s FailedWorkSearch) toStore() store.FailedJobSearch {
 	return store.FailedJobSearch{

@@ -383,6 +383,12 @@ type DocumentTag struct {
 	Value      string
 }
 
+// A RecordCount is how many records one partition has.
+type RecordCount struct {
+	Key     string
+	Records int64
+}
+
 // A Partition is a row of the partitions table.
 type Partition struct {
 	ID  int64 `modelg:"pk,computed"`
@@ -587,6 +593,7 @@ type embeddingQueries interface {
 }
 
 type partitionQueries interface {
+	SelectRecordCounts(ctx context.Context) ([]*RecordCount, error)
 	SelectPartitions(ctx context.Context, partitionIDs modelg.InValues) ([]*Partition, error)
 	SelectPartition(ctx context.Context, partitionID int64) (*Partition, error)
 	SelectPartitionByKey(ctx context.Context, key string) ([]int64, error)

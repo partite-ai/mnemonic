@@ -388,3 +388,81 @@ func (q *generatedPartitionQueries) SelectPartitions(ctx context.Context, partit
 	return allRows__, nil
 
 }
+
+func (q *generatedPartitionQueries) SelectRecordCounts(ctx context.Context) ([]*RecordCount, error) {
+	var sqlText__ string
+	vars__ := q.db.CreateVariablesScope()
+	var queryBuildErrs__ []error
+	collectErr__ := func(s string, err error) string {
+		if err != nil {
+			queryBuildErrs__ = append(queryBuildErrs__, err)
+		}
+		return s
+	}
+	_ = collectErr__
+
+	sqlText__ += "SELECT p.key AS key, "
+	sqlText__ += "(SELECT COUNT(*) FROM facts f WHERE f.partition_id = p.id AND f.state = 'active' ) "
+	sqlText__ += "+ (SELECT COUNT(*) FROM observations o WHERE o.partition_id = p.id) "
+	sqlText__ += "+ (SELECT COUNT(*) FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.partition_id = p.id) "
+	sqlText__ += "AS records "
+	sqlText__ += "FROM partitions p "
+	sqlText__ += "ORDER BY p.id; "
+
+	if buildErr := errors.Join(queryBuildErrs__...); buildErr != nil {
+		return nil, buildErr
+	}
+
+	var allRows__ []*RecordCount
+
+	rowItr__ := q.db.Query(ctx, sqlText__, vars__.QueryArguments()...)
+
+	var targets__ []any
+	for row__, err__ := range rowItr__ {
+		if err__ != nil {
+			return nil, err__
+		}
+
+		cols__, err__ := row__.Columns()
+		if err__ != nil {
+			return nil, err__
+		}
+		if targets__ == nil {
+			targets__ = make([]any, len(cols__))
+		}
+
+		var result__ RecordCount
+
+		for i__, colName__ := range cols__ {
+			switch colName__ {
+
+			case "key":
+				targets__[i__] = &result__.Key
+
+			case "records":
+				targets__[i__] = &result__.Records
+
+			default:
+				if !strings.HasPrefix(colName__, "$$") {
+					return nil, fmt.Errorf("unexpected column %s", colName__)
+				}
+				contextVarTarget__ := modelg.ContextVarsFromContext(ctx).GetScanTarget(colName__[2:])
+				if contextVarTarget__ == nil {
+					var dummy any
+					contextVarTarget__ = &dummy
+				}
+				targets__[i__] = contextVarTarget__
+			}
+		}
+
+		if err := row__.Scan(targets__...); err != nil {
+			return nil, err
+		}
+
+		allRows__ = append(allRows__, &result__)
+
+	}
+
+	return allRows__, nil
+
+}
