@@ -24,4 +24,4 @@ The design is in progress in [`docs/design/`](docs/design/). Start at
 
 ## License
 
-_TBD._
+[Apache License 2.0](LICENSE.md)

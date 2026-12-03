@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -69,16 +70,30 @@ func openApplication(t *testing.T, schema string) *application {
 
 	// The migration writes the store's tables into the schema its own
 	// connection string names.
-	if err := Migrate(ctx, url+"&search_path="+schema+",public"); err != nil {
+	if err := Migrate(ctx, withSearchPath(t, url, schema+",public")); err != nil {
 		t.Fatalf("Migrate() = %v", err)
 	}
 
-	pool, err := pgxpool.New(ctx, url+"&search_path=app,"+schema+",public")
+	pool, err := pgxpool.New(ctx, withSearchPath(t, url, "app,"+schema+",public"))
 	if err != nil {
 		t.Fatalf("open the pool of an application: %v", err)
 	}
 	t.Cleanup(pool.Close)
 	return &application{pool: pool, url: url, schema: schema}
+}
+
+// withSearchPath returns the connection string with search_path set to path.
+// The connection string may have a query or not.
+func withSearchPath(t *testing.T, conn, path string) string {
+	t.Helper()
+	u, err := url.Parse(conn)
+	if err != nil {
+		t.Fatalf("parse the connection string: %v", err)
+	}
+	q := u.Query()
+	q.Set("search_path", path)
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // A store over the pool of an application reads and writes through it, resolves

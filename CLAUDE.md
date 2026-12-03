@@ -99,6 +99,6 @@ go vet ./...
 
 ## Notes
 
-- `go.mod` declares `go 1.26.5`, which is the local toolchain version. As a
-  library this is a hard floor on every consumer — lower it before the first
-  tagged release unless a 1.26 feature is genuinely needed.
+- `go.mod` declares `go 1.26.0`. That is the oldest Go a consumer can build
+  mnemonic with, so raise it only when the code needs a newer feature. It
+  cannot be lower than the `go` line of any dependency, modelg's included.

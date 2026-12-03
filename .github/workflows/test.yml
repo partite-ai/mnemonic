@@ -1,0 +1,39 @@
+name: Test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      MNEMONIC_POSTGRES_TEST_URL: postgres://mnemonic:mnemonic@localhost:5432/mnemonic?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Start PostgreSQL
+        run: |
+          docker build -t mnemonic-postgres store/postgres/docker
+          docker run -d --name mnemonic-postgres -p 5432:5432 \
+            -e POSTGRES_USER=mnemonic -e POSTGRES_PASSWORD=mnemonic \
+            -e POSTGRES_DB=mnemonic mnemonic-postgres \
+            -c shared_preload_libraries=pg_textsearch -c max_connections=300
+          timeout 60 sh -c 'until docker exec mnemonic-postgres pg_isready -q -h 127.0.0.1 -U mnemonic; do sleep 1; done'
+
+      - name: Test
+        run: go test ./...
+
+      - name: Test the PostgreSQL store with pg_textsearch
+        run: go test ./store/postgres
+        env:
+          MNEMONIC_POSTGRES_TEST_PG_TEXTSEARCH: "1"

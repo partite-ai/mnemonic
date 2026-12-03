@@ -10,8 +10,7 @@ The design comes first. Where a document and the code disagree, the document is
 the one to fix.
 
 Parts of this design are not built yet. Each document gives the design whole,
-and `TODO.txt` holds what is still to build, so a reader of one document does
-not have to work out which half of it runs today.
+so a section can describe behaviour that the code does not have.
 
 ## The documents
 

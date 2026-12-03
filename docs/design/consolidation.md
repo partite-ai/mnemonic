@@ -415,8 +415,7 @@ holds the rest as pending.
 ## Focus and conclusion
 
 **This tier is planned work. No code writes a conclusion, and no recall returns
-one.** The design below is what it is to be. `TODO.txt` holds it with the rest
-of what is still to build.
+one.** The design below is what it is to be.
 
 A **focus** is a configuration record under a scope. It holds a question that
 mnemonic keeps an answer to, such as "How does this team prefer to communicate?"

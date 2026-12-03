@@ -1,6 +1,7 @@
 .claude
 .DS_Store
 background-research/
+__pycache__/
 # The Agent Memory Benchmark is checked out here, not vendored.
 /benchmark/
 
