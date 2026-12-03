@@ -404,7 +404,8 @@ func TestSearchEntitiesFindsANameToWriteAFactAgainst(t *testing.T) {
 func TestAWrittenFactCountsTheEntitiesItNames(t *testing.T) {
 	s := open(t)
 	e := newEngine(t, s)
-	at := time.Now().UTC()
+	// PostgreSQL stores a time to the microsecond.
+	at := time.Now().UTC().Truncate(time.Microsecond)
 
 	// Two facts, in two writes, that name the same two things. Each fact
 	// counts one time.
