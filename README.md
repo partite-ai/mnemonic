@@ -17,10 +17,6 @@ an existing agent loop without dragging in an infrastructure decision.
 go get github.com/partite-ai/mnemonic
 ```
 
-## Usage
-
-_TBD — the public API has not been designed yet._
-
 ## Design
 
 The design is in progress in [`docs/design/`](docs/design/). Start at
